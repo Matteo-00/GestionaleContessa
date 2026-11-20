@@ -71,6 +71,24 @@ window.db = {
     return data;
   },
   
+  // Rinomina prodotto: essendo il modello normalizzato (Acquisto/Consumo
+  // referenziano l'Id), il nuovo nome si propaga ovunque automaticamente.
+  async renameProduct(id, nuovoNome) {
+    const { data, error } = await supabaseClient
+      .from('ProdottoNew')
+      .update({ NomeProdotto: nuovoNome })
+      .eq('Id', id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Errore rinomina prodotto:', error);
+      throw error;
+    }
+
+    return data;
+  },
+
   async getOrCreateProduct(nome) {
     let product = await this.getProductByName(nome);
     if (!product) {
@@ -178,6 +196,23 @@ window.db = {
       throw error;
     }
     
+    return data;
+  },
+
+  // Rinomina fornitore (solo il nome, lascia invariati gli altri campi)
+  async renameSupplier(id, nuovoNome) {
+    const { data, error } = await supabaseClient
+      .from('Fornitore')
+      .update({ Nome: nuovoNome })
+      .eq('Id', id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Errore rinomina fornitore:', error);
+      throw error;
+    }
+
     return data;
   },
 

@@ -450,6 +450,25 @@ const DB = {
     return counts;
   },
 
+  // Come getEquitaCounts ma sulla tabella disponibilita: {userId: volte disponibile}
+  // per un giorno+turno specifico nelle settimane indicate
+  async getDispStoricoCounts(giorno, turno, settimaneKeys) {
+    if (!settimaneKeys.length) return {};
+    const { data, error } = await sb
+      .from('disponibilita')
+      .select('user_id')
+      .in('settimana', settimaneKeys)
+      .eq('giorno', parseInt(giorno))
+      .eq('turno', turno)
+      .eq('disponibile', true);
+    if (error) dbError(error, 'Errore storico disponibilità per turno');
+    const counts = {};
+    (data || []).forEach(d => {
+      counts[d.user_id] = (counts[d.user_id] || 0) + 1;
+    });
+    return counts;
+  },
+
   // Elimina automaticamente le settimane più vecchie tenendo solo le ultime 5 pubblicate
   async eliminaSettimaneVecchie() {
     const { data, error } = await sb

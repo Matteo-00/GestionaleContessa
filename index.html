@@ -310,7 +310,7 @@
           <thead>
             <tr>
               <th>Nome</th>
-              <th style="width:150px;">Azioni</th>
+              <th style="width:190px;">Azioni</th>
             </tr>
           </thead>
           <tbody id="suppliersTable"></tbody>
@@ -331,7 +331,7 @@
           <thead>
             <tr>
               <th>Nome Prodotto</th>
-              <th style="width:100px;">Azioni</th>
+              <th style="width:150px;">Azioni</th>
             </tr>
           </thead>
           <tbody id="productsTable"></tbody>
@@ -714,6 +714,22 @@
   <div style="display:flex;gap:0.6rem;">
     <button id="saveNewProduct" class="primary" style="flex:1;">Salva Prodotto</button>
     <button id="closeNewProductDialog" class="primary" style="flex:1;background:var(--muted);">Annulla</button>
+  </div>
+</dialog>
+
+<!-- DIALOG RINOMINA PRODOTTO / FORNITORE -->
+<dialog id="renameDialog" class="product-dialog">
+  <h2 id="renameDialogTitle" style="margin-top:0;">Modifica nome</h2>
+  <p id="renameDialogInfo" style="color:var(--muted);font-size:0.85rem;margin:0.3rem 0 0 0;"></p>
+  <div style="display:grid;gap:0.8rem;margin:1rem 0;">
+    <div>
+      <label for="renameInput" id="renameInputLabel">Nuovo nome *</label>
+      <input type="text" id="renameInput" required>
+    </div>
+  </div>
+  <div style="display:flex;gap:0.6rem;">
+    <button id="saveRename" class="primary" style="flex:1;">Salva</button>
+    <button id="closeRenameDialog" class="primary" style="flex:1;background:var(--muted);">Annulla</button>
   </div>
 </dialog>
 

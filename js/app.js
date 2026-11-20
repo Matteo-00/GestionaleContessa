@@ -2677,6 +2677,7 @@ function renderSuppliersPage() {
       <tr class="supplier-row" data-id="${supplier.Id}">
         <td>${supplier.Nome}</td>
         <td style="white-space:nowrap;">
+          <button class="rename-supplier-btn" data-id="${supplier.Id}" title="Modifica nome" aria-label="Modifica nome" style="padding:0.35rem 0.55rem;font-size:0.75rem;background:#2563eb;color:white;border:none;border-radius:4px;cursor:pointer;margin-right:0.3rem;">✏️</button>
           <button class="details-supplier-btn" data-id="${supplier.Id}" style="padding:0.35rem 0.7rem;font-size:0.75rem;background:#6b7280;color:white;border:none;border-radius:4px;cursor:pointer;margin-right:0.3rem;">Dettagli</button>
           <button class="delete-supplier-btn" data-id="${supplier.Id}" data-name="${supplier.Nome}" style="padding:0.35rem 0.7rem;font-size:0.75rem;background:#dc2626;color:white;border:none;border-radius:4px;cursor:pointer;">Elimina</button>
         </td>
@@ -2684,6 +2685,15 @@ function renderSuppliersPage() {
     `;
   });
   
+  // Event listeners per bottone modifica nome
+  document.querySelectorAll('.rename-supplier-btn').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const supplier = suppliers.find(s => s.Id === parseInt(btn.dataset.id));
+      if (supplier) openRenameDialog('supplier', supplier.Id, supplier.Nome);
+    };
+  });
+
   // Event listeners per bottone dettagli
   document.querySelectorAll('.details-supplier-btn').forEach(btn => {
     btn.onclick = (e) => {
@@ -2767,13 +2777,23 @@ function renderProductsPage() {
     productsTable.innerHTML += `
       <tr>
         <td>${product.NomeProdotto}</td>
-        <td>
+        <td style="white-space:nowrap;">
+          <button class="rename-product-btn" data-id="${product.Id}" title="Modifica nome" aria-label="Modifica nome" style="padding:0.35rem 0.55rem;font-size:0.75rem;background:#2563eb;color:white;border:none;border-radius:4px;cursor:pointer;margin-right:0.3rem;">✏️</button>
           <button class="delete-product-btn" data-id="${product.Id}" data-name="${product.NomeProdotto}" style="padding:0.35rem 0.7rem;font-size:0.75rem;background:#dc2626;color:white;border:none;border-radius:4px;cursor:pointer;">Elimina</button>
         </td>
       </tr>
     `;
   });
   
+  // Event listeners per bottone modifica nome
+  document.querySelectorAll('.rename-product-btn').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const product = products.find(p => p.Id === parseInt(btn.dataset.id));
+      if (product) openRenameDialog('product', product.Id, product.NomeProdotto);
+    };
+  });
+
   // Event listeners per bottone elimina
   document.querySelectorAll('.delete-product-btn').forEach(btn => {
     btn.onclick = async (e) => {
@@ -2919,13 +2939,10 @@ saveSupplierDetails.onclick = async () => {
     };
     
     await db.updateSupplier(currentSupplierEdit.Id, supplierData);
-    
-    // Ricarica fornitori
-    suppliers = await db.getAllSuppliers();
-    supplierNames = suppliers.map(s => s.Nome).filter(x => x).sort();
-    refreshSelects();
-    renderSuppliersPage();
-    
+
+    // Ricarica tutto: anche da qui il nome può essere cambiato
+    await reloadAllAfterRename();
+
     supplierDetailsDialog.close();
     showToast();
   } catch (error) {
@@ -2935,4 +2952,113 @@ saveSupplierDetails.onclick = async () => {
 
 closeSupplierDetailsDialog.onclick = () => {
   supplierDetailsDialog.close();
+};
+
+// ========================================
+// RINOMINA PRODOTTO / FORNITORE
+// ========================================
+
+const renameDialog = document.getElementById('renameDialog');
+const renameDialogTitle = document.getElementById('renameDialogTitle');
+const renameDialogInfo = document.getElementById('renameDialogInfo');
+const renameInputLabel = document.getElementById('renameInputLabel');
+const renameInput = document.getElementById('renameInput');
+const saveRename = document.getElementById('saveRename');
+const closeRenameDialog = document.getElementById('closeRenameDialog');
+
+let currentRename = null; // { type: 'product' | 'supplier', id, oldName }
+
+function openRenameDialog(type, id, oldName) {
+  currentRename = { type, id, oldName };
+  const isProduct = type === 'product';
+  renameDialogTitle.textContent = isProduct ? 'Modifica nome prodotto' : 'Modifica nome fornitore';
+  renameInputLabel.textContent = isProduct ? 'Nuovo nome prodotto *' : 'Nuovo nome fornitore *';
+  renameDialogInfo.textContent = `Nome attuale: "${oldName}". Il nuovo nome verrà aggiornato ovunque (archivio, acquisti, consumi, statistiche).`;
+  renameInput.value = oldName;
+  renameDialog.showModal();
+  renameInput.focus();
+  renameInput.select();
+}
+
+// Ricarica tutti i dati e ridisegna ogni sezione dove compaiono i nomi
+async function reloadAllAfterRename() {
+  purchases = await db.getArchivioAggregato();
+  products = await db.getAllProducts();
+  suppliers = await db.getAllSuppliers();
+  productNames = products.map(p => p.NomeProdotto).filter(x => x).sort();
+  supplierNames = suppliers.map(s => s.Nome).filter(x => x).sort();
+  
+  refreshSelects();
+  renderArchive();
+  renderStats();
+  renderSuppliersPage();
+  renderProductsPage();
+  renderSpendingTrends();
+  updateInfoBadges();
+}
+
+saveRename.onclick = async () => {
+  if (!currentRename) return;
+  
+  const newName = renameInput.value.trim();
+  const { type, id, oldName } = currentRename;
+  const isProduct = type === 'product';
+  const label = isProduct ? 'prodotto' : 'fornitore';
+  
+  if (!newName) {
+    alert(`Inserisci il nome del ${label}`);
+    return;
+  }
+  
+  if (newName === oldName) {
+    renameDialog.close();
+    return;
+  }
+  
+  // Controllo duplicati (senza distinzione maiuscole/minuscole)
+  const existing = isProduct
+    ? products.find(p => p.Id !== id && p.NomeProdotto.toLowerCase() === newName.toLowerCase())
+    : suppliers.find(s => s.Id !== id && s.Nome.toLowerCase() === newName.toLowerCase());
+  if (existing) {
+    alert(`Esiste già un ${label} chiamato "${isProduct ? existing.NomeProdotto : existing.Nome}". Scegli un nome diverso.`);
+    return;
+  }
+  
+  // Conferma prima di applicare la modifica
+  const confirmed = confirm(`Sei sicuro di voler cambiare il nome del ${label} "${oldName}" in "${newName}"?\n\nIl nome verrà aggiornato ovunque: archivio, acquisti, consumi e statistiche.`);
+  if (!confirmed) return;
+
+  saveRename.disabled = true;
+  try {
+    if (isProduct) {
+      await db.renameProduct(id, newName);
+    } else {
+      await db.renameSupplier(id, newName);
+    }
+    
+    await reloadAllAfterRename();
+    renameDialog.close();
+    currentRename = null;
+    showToast();
+  } catch (error) {
+    if (error && error.code === '23505') {
+      alert(`Esiste già un ${label} con questo nome.`);
+    } else {
+      alert('Errore durante la modifica del nome: ' + (error?.message || error));
+    }
+  } finally {
+    saveRename.disabled = false;
+  }
+};
+
+renameInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveRename.click();
+  }
+});
+
+closeRenameDialog.onclick = () => {
+  renameDialog.close();
+  currentRename = null;
 };

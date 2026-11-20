@@ -1,29 +1,84 @@
 // ===================================
 // STORICO.JS - Storico ultime 5 settimane
+// Due sezioni: "Turni fatti" (tabella turni) e "Disponibilità" (tabella disponibilita)
 // ===================================
 
-async function renderStorico(vista = 'ultime5', payload = null) {
+async function renderStorico(vista = 'turni', payload = null) {
   const app = document.getElementById('app');
   app.innerHTML = renderNavbar('storico') + `<div class="page" id="pageContent">${renderLoading()}</div>`;
 
   try {
     if (vista === 'settimana') await renderStoricoDettaglio(payload);
-    else                       await renderStoricoHome();
+    else                       await renderStoricoHome(vista === 'disponibilita' ? 'disponibilita' : 'turni');
   } catch (err) {
     document.getElementById('pageContent').innerHTML = renderEmpty('❌', 'Errore', err.message);
   }
 }
 
+// Selettore sezione: Turni fatti / Disponibilità
+function renderStoricoSwitch(tipo) {
+  return `
+    <div class="storico-switch" role="tablist">
+      <button class="storico-switch-btn ${tipo === 'turni' ? 'active' : ''}" role="tab"
+        onclick="renderStorico('turni')">🟦 Turni fatti</button>
+      <button class="storico-switch-btn ${tipo === 'disponibilita' ? 'active' : ''}" role="tab"
+        onclick="renderStorico('disponibilita')">🟩 Disponibilità</button>
+    </div>
+  `;
+}
+
+// Chip con i giorni (☀️/🌙 + data) di una settimana, ordinati per giorno e turno
+function renderStoricoChips(items, settimanaKey, tipo) {
+  const ordinati = [...items].sort((a, b) =>
+    a.giorno !== b.giorno ? a.giorno - b.giorno : (a.turno === 'mattina' ? -1 : 1));
+  const cls = tipo === 'turni' ? 'disp-chip chip-turno-fatto' : 'disp-chip chip-disp-data';
+  return ordinati.map(x => {
+    const data = DateUtils.getDataGiorno(settimanaKey, x.giorno)
+      .toLocaleDateString('it-IT', { weekday: 'short', day: '2-digit', month: '2-digit' });
+    const emoji = x.turno === 'mattina' ? '☀️' : '🌙';
+    return `<span class="${cls}">${emoji} ${data}</span>`;
+  }).join('');
+}
+
+// Elenco settimane con chip (usato sia nella scheda Storico sia dal manager)
+// tipo: 'turni' | 'disponibilita'
+function renderStoricoSettimaneList(settimane, items, tipo, opts = {}) {
+  const label = tipo === 'turni' ? 'Turni lavorati' : 'Disponibilità date';
+  return settimane.map(s => {
+    const dellaSettimana = items.filter(x => x.settimana === s.settimana);
+    const n = dellaSettimana.length;
+    return `
+      <div class="settimana-5w-card">
+        <div class="storico-card-head">
+          <div class="settimana-5w-periodo">${DateUtils.rangeSettimana(s.settimana, s.data_fine)}</div>
+          <span class="storico-count ${tipo === 'turni' ? 'storico-count-turni' : 'storico-count-disp'}">
+            ${n} ${tipo === 'turni' ? (n === 1 ? 'turno' : 'turni') : 'disp.'}
+          </span>
+        </div>
+        <p class="storico-chips-label">${label}</p>
+        <div class="storico-chips">
+          ${n ? renderStoricoChips(dellaSettimana, s.settimana, tipo)
+              : `<span class="storico-chips-empty">${tipo === 'turni' ? 'Nessun turno' : 'Nessuna disponibilità'}</span>`}
+        </div>
+        ${opts.conDettaglio ? `
+          <button class="btn btn-secondary btn-full settimana-5w-btn"
+            onclick="renderStorico('settimana','${s.settimana}')">
+            📂 Apri Dettaglio
+          </button>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
 // ===================================
 // HOME: ultime 5 settimane
 // ===================================
-async function renderStoricoHome() {
+async function renderStoricoHome(tipo = 'turni') {
   const userId = AppState.user.id;
   const isManager = ['manager_turni','super_admin'].includes(AppState.profile?.ruolo);
 
-  const [disponibilita, turni, settimane] = await Promise.all([
-    DB.getStoricaDisponibilita(userId),
-    DB.getAllTurniUtente(userId),
+  const [items, settimane] = await Promise.all([
+    tipo === 'turni' ? DB.getAllTurniUtente(userId) : DB.getStoricaDisponibilita(userId),
     DB.getSettimaneStorico()
   ]);
 
@@ -31,42 +86,29 @@ async function renderStoricoHome() {
   const ultime5 = settimane.slice(0, 5);
 
   if (!ultime5.length) {
-    document.getElementById('pageContent').innerHTML =
+    document.getElementById('pageContent').innerHTML = renderStoricoSwitch(tipo) +
       renderEmpty('📅', 'Nessuno storico', 'Le ultime 5 settimane pubblicate appariranno qui.');
     return;
   }
 
-  const cardsHtml = ultime5.map(s => {
-    const dispSettimana  = disponibilita.filter(d => d.settimana === s.settimana);
-    const turniSettimana = turni.filter(t => t.settimana === s.settimana);
-
-    return `
-      <div class="settimana-5w-card">
-        <div class="settimana-5w-periodo">
-          ${DateUtils.rangeSettimana(s.settimana, s.data_fine)}
-        </div>
-        <div class="settimana-5w-stats">
-          <div class="settimana-5w-stat">
-            <div class="settimana-5w-num">${dispSettimana.length}</div>
-            <div class="settimana-5w-label">Disponibilità inviate</div>
-          </div>
-          <div class="settimana-5w-divider"></div>
-          <div class="settimana-5w-stat">
-            <div class="settimana-5w-num">${turniSettimana.length}</div>
-            <div class="settimana-5w-label">Turni lavorati</div>
-          </div>
-        </div>
-        <button class="btn btn-secondary btn-full settimana-5w-btn"
-          onclick="renderStorico('settimana','${s.settimana}')">
-          📂 Apri Dettaglio
-        </button>
-      </div>
-    `;
-  }).join('');
+  const chiavi = new Set(ultime5.map(s => s.settimana));
+  const totale = items.filter(x => chiavi.has(x.settimana)).length;
+  const titolo = tipo === 'turni' ? 'Turni fatti' : 'Disponibilità date';
 
   document.getElementById('pageContent').innerHTML = `
-    <h2 class="section-title">Ultime 5 settimane</h2>
-    ${cardsHtml}
+    ${renderStoricoSwitch(tipo)}
+    <h2 class="section-title">${titolo} — ultime ${ultime5.length} settimane</h2>
+    <div class="stats-row" style="margin-bottom:16px">
+      <div class="stat-box">
+        <div class="stat-box-num">${totale}</div>
+        <div class="stat-box-label">${tipo === 'turni' ? 'Turni totali' : 'Disponibilità totali'}</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-box-num">${(totale / ultime5.length).toFixed(1).replace('.', ',')}</div>
+        <div class="stat-box-label">Media a settimana</div>
+      </div>
+    </div>
+    ${renderStoricoSettimaneList(ultime5, items, tipo, { conDettaglio: true })}
     ${isManager ? `
       <div style="margin-top:24px">
         <h2 class="section-title">Esporta</h2>

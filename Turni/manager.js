@@ -426,7 +426,7 @@ function equityBadge(count) {
 // Re-render solo la lista nel modal (senza riaprirlo)
 function _renderListaTurnoModal() {
   if (!_turnoModalData) return;
-  const { tutti, equitaCounts, assegnatiIds, sessioneCounts, isWeekendEquita, weeklyDispCounts, altroTurnoIds, altroTurnoLabel } = _turnoModalData;
+  const { tutti, equitaCounts, assegnatiIds, sessioneCounts, isWeekendEquita, weeklyDispCounts, altroTurnoIds, altroTurnoLabel, dispStoricoCounts, nSettimanePassate } = _turnoModalData;
 
   const sorted = isWeekendEquita
     ? [...tutti].sort((a, b) => {
@@ -448,6 +448,10 @@ function _renderListaTurnoModal() {
         const sessBadge    = count > 0
           ? `<span class="sess-count-badge" title="Turni già assegnati in questa sessione">📌 ${count}×</span>`
           : '';
+        const dispStorico   = dispStoricoCounts ? (dispStoricoCounts[p.id] || 0) : 0;
+        const dispStoricoBadge = nSettimanePassate > 0
+          ? `<span class="disp-storico-badge" title="Volte disponibile per questo giorno e turno nelle ultime ${nSettimanePassate} settimane">🟩 ${dispStorico}/${nSettimanePassate} disp.</span>`
+          : '';
         const giaAltroTurno = altroTurnoIds ? altroTurnoIds.has(p.id) : false;
         const altroTurnoBadge = giaAltroTurno
           ? `<span class="altro-turno-badge" title="Già assegnato a ${altroTurnoLabel.toLowerCase()} lo stesso giorno">(${altroTurnoLabel})</span>`
@@ -460,6 +464,7 @@ function _renderListaTurnoModal() {
               <label for="ass_${p.id}">${p.nome} ${p.cognome} ${altroTurnoBadge}</label>
               <div class="disponibile-badges">
                 ${isWeekendEquita ? equityBadge(equitaCounts[p.id] || 0) : ''}
+                ${dispStoricoBadge}
                 ${sessBadge}
                 <span class="avail-count-badge" title="Disponibilità totali questa settimana">📅 ${dispCount} disp.</span>
               </div>
@@ -576,13 +581,17 @@ async function _openTurnoModalFull(giorno, turno, requiredCount) {
     DB.getDisponibilita(settimana.settimana),
     DB.getTurni(settimana.settimana),
     DB.getAllProfiles(),
-    isWeekendEquita ? DB.getUltime5Settimane() : Promise.resolve([])
+    DB.getUltime5Settimane()
   ]);
 
   const settimanePassate = ultime5.filter(s => s !== settimana.settimana).slice(0, 5);
-  const equitaCounts = isWeekendEquita
-    ? await DB.getEquitaCounts(giorno, turno, settimanePassate)
-    : {};
+  const [equitaCounts, dispStoricoCounts] = await Promise.all([
+    isWeekendEquita ? DB.getEquitaCounts(giorno, turno, settimanePassate) : Promise.resolve({}),
+    // Storico disponibilità: per TUTTI i giorni, quante volte ognuno si è reso
+    // disponibile per questo giorno+turno nelle ultime settimane
+    DB.getDispStoricoCounts(giorno, turno, settimanePassate)
+  ]);
+  const nSettimanePassate = settimanePassate.length;
 
   const dispIds      = new Set(disponibilita.filter(d => d.giorno === giorno && d.turno === turno && d.disponibile).map(d => d.user_id));
   const assegnatiIds = new Set(turniAssegnati.filter(t => t.giorno === giorno && t.turno === turno).map(t => t.user_id));
@@ -612,6 +621,7 @@ async function _openTurnoModalFull(giorno, turno, requiredCount) {
 
   _turnoModalData = {
     tutti, equitaCounts, assegnatiIds, sessioneCounts, isWeekendEquita,
+    dispStoricoCounts, nSettimanePassate,
     weeklyDispCounts, profilesMap, giorniAttivi, altroTurnoIds, altroTurnoLabel,
     dispSettimana: disponibilita, turniSettimana: turniAssegnati,
     currentGiorno: giorno, currentTurno: turno,
@@ -676,6 +686,12 @@ async function _openTurnoModalFull(giorno, turno, requiredCount) {
           <span class="dlt-item dlt-none">⚪ Non disponibile</span>
         </div>
         ${legendaEquitaHtml}
+        ${nSettimanePassate > 0 ? `
+          <div class="disp-storico-legend">
+            <span class="disp-storico-badge">🟩 N/${nSettimanePassate}</span>
+            Volte che la persona si è resa disponibile per questo giorno e turno nelle ultime ${nSettimanePassate} settimane.
+            Tocca <strong>📅 Vedi</strong> per lo storico completo.
+          </div>` : ''}
         <div class="disponibili-list" id="disponibiliLista"></div>
       </div>
       <div class="modal-footer">
@@ -1282,6 +1298,8 @@ function openDisponibilitaCompletaModal(userId, nomeCompleto, ctx) {
           ${currentGiorno !== null ? '<span class="disp-legend-item slot-current">✨ Turno corrente</span>' : ''}
         </div>
         <div class="disp-week-grid">${rows}</div>
+        <h4 class="disp-storico-title">📜 Storico disponibilità — ultime settimane</h4>
+        <div id="dispStoricoPersona">${renderLoading('Caricamento storico...')}</div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary btn-full" onclick="document.getElementById('modalDispCompleta')?.remove()">Chiudi</button>
@@ -1290,6 +1308,26 @@ function openDisponibilitaCompletaModal(userId, nomeCompleto, ctx) {
   `;
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   document.body.appendChild(overlay);
+  caricaStoricoDispPersona(userId);
+}
+
+// Riempie la sezione "Storico disponibilità" nella modale della persona
+async function caricaStoricoDispPersona(userId) {
+  const el = () => document.getElementById('dispStoricoPersona');
+  try {
+    const [disponibilita, settimane] = await Promise.all([
+      DB.getStoricaDisponibilita(userId),
+      DB.getSettimaneStorico()
+    ]);
+    const corrente = AppState.settimana?.settimana;
+    const ultime = settimane.filter(s => s.settimana !== corrente).slice(0, 5);
+    if (!el()) return; // modale chiusa nel frattempo
+    el().innerHTML = ultime.length
+      ? renderStoricoSettimaneList(ultime, disponibilita, 'disponibilita')
+      : '<p style="color:var(--text-muted);font-size:13px">Nessuna settimana precedente pubblicata.</p>';
+  } catch (err) {
+    if (el()) el().innerHTML = `<p style="color:var(--error);font-size:13px">Errore: ${err.message}</p>`;
+  }
 }
 
 // ===================================
