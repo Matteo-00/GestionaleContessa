@@ -182,6 +182,12 @@ function renderStatoActions(settimana) {
       <button class="btn btn-primary btn-full" onclick="openCreaSessioneModal()">➕ Crea Nuova Sessione</button>
       <p style="font-size:12px;color:var(--text-muted);text-align:center">Puoi ancora modificare i turni pubblicati cliccando sulle card</p>
     `;
+    if (isSuperAdmin) {
+      html += `
+        <button class="btn btn-secondary btn-full" id="btn-reinvia-excel" onclick="reinviaTurniExcel()">📊 Reinvia Turni su Excel</button>
+        <p style="font-size:12px;color:var(--text-muted);text-align:center">Riscrive i turni di questa settimana nel file Excel SALA su OneDrive (utile se l'invio automatico è fallito).</p>
+      `;
+    }
   }
 
   html += `
@@ -238,6 +244,27 @@ async function cambiaStato(nuovoStato) {
     renderManager();
   } catch (err) {
     showToast('Errore: ' + err.message, 'error');
+  }
+}
+
+// Reinvia i turni della settimana pubblicata al file Excel su OneDrive,
+// senza cambiare lo stato della settimana. Utile se l'invio automatico
+// alla pubblicazione è fallito.
+async function reinviaTurniExcel() {
+  if (AppState.profile?.ruolo !== 'super_admin') {
+    showToast('Solo il Super Admin può reinviare i turni su Excel.', 'error');
+    return;
+  }
+  if (!confirm('Reinviare i turni di questa settimana sul file Excel?')) return;
+
+  const btn = document.getElementById('btn-reinvia-excel');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Invio in corso...'; }
+  try {
+    await compilaFileOneDriveAllaPubblicazione(AppState.settimana);
+  } catch (err) {
+    // Il messaggio di errore è già mostrato da compilaFileOneDriveAllaPubblicazione
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '📊 Reinvia Turni su Excel'; }
   }
 }
 
