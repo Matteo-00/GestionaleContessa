@@ -157,6 +157,9 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
     // nel formato corretto per Excel.
     //
 
+    // Nomi degli utenti eliminati che avevano ancora turni assegnati
+    const esclusi = [];
+
     const turniExcel = turni
       .filter(t => {
 
@@ -183,17 +186,21 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
 
         if (!profile) {
 
-          // Profilo mancante: pubblichiamo comunque il turno usando l'user_id come nome
+          // Utente eliminato (profilo disattivato) o inesistente:
+          // NON lo mandiamo a Excel, altrimenti arriverebbe un nome
+          // (o un user_id) che non esiste nel foglio e l'intero
+          // aggiornamento fallirebbe.
+          const p = t.profiles;
+          const nomeEliminato =
+            (p && `${p.nome || ''} ${p.cognome || ''}`.trim()) || t.user_id;
+
           console.warn(
-            '[OneDrive] Profilo non trovato, uso user_id come nome:',
-            t.user_id
+            '[OneDrive] Utente non attivo, turno escluso da Excel:',
+            nomeEliminato, t.giorno, t.turno
           );
 
-          return {
-            giorno: Number(t.giorno),
-            turno: t.turno,
-            nome: t.user_id
-          };
+          esclusi.push(nomeEliminato);
+          return null;
         }
 
 
@@ -399,10 +406,19 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
     );
 
 
-    showToast(
-      'Turni pubblicati e file Excel SALA aggiornato su OneDrive!',
-      'success'
-    );
+    if (esclusi.length) {
+      const nomi = [...new Set(esclusi)].join(', ');
+      showToast(
+        'Excel aggiornato. Esclusi turni di utenti eliminati: ' + nomi +
+        ' (rimuovili dai turni della settimana).',
+        'info'
+      );
+    } else {
+      showToast(
+        'Turni pubblicati e file Excel SALA aggiornato su OneDrive!',
+        'success'
+      );
+    }
 
 
     return result;
