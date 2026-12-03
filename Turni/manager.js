@@ -232,7 +232,10 @@ async function cambiaStato(nuovoStato) {
     // Quando si pubblica, elimina automaticamente le settimane più vecchie (mantieni solo ultime 5)
    if (nuovoStato === 'pubblicata') {
 
-  // Prima aggiorniamo realmente Excel
+  // Salviamo i turni nello storico permanente (pagina Calendario Sala)
+  await StoricoSala.salvaSessioneSilenziosa(updated);
+
+  // Poi aggiorniamo realmente Excel
   await compilaFileOneDriveAllaPubblicazione(updated);
 
   // Solo dopo facciamo la pulizia delle vecchie settimane
@@ -260,6 +263,7 @@ async function reinviaTurniExcel() {
   const btn = document.getElementById('btn-reinvia-excel');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Invio in corso...'; }
   try {
+    await StoricoSala.salvaSessioneSilenziosa(AppState.settimana);
     await compilaFileOneDriveAllaPubblicazione(AppState.settimana);
   } catch (err) {
     // Il messaggio di errore è già mostrato da compilaFileOneDriveAllaPubblicazione

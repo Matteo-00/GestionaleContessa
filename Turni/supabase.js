@@ -473,14 +473,21 @@ const DB = {
   async eliminaSettimaneVecchie() {
     const { data, error } = await sb
       .from('settimane')
-      .select('settimana')
+      .select('*')
       .eq('stato', 'pubblicata')
       .order('settimana', { ascending: true });
     if (error) dbError(error, 'Errore pulizia settimane');
-    const tutte = (data || []).map(s => s.settimana);
+    const tutte = data || [];
     if (tutte.length <= 5) return;
     const daEliminare = tutte.slice(0, tutte.length - 5);
-    for (const s of daEliminare) {
+    for (const sett of daEliminare) {
+      const s = sett.settimana;
+      // Prima di cancellarla, la salviamo nello storico permanente della sala
+      // (pagina Calendario Sala). Se il salvataggio non riesce, NON la cancelliamo.
+      if (typeof StoricoSala !== 'undefined') {
+        const ok = await StoricoSala.salvaSessioneSilenziosa(sett);
+        if (!ok) continue;
+      }
       await sb.from('disponibilita').delete().eq('settimana', s);
       await sb.from('turni').delete().eq('settimana', s);
       await sb.from('settimane').delete().eq('settimana', s);
