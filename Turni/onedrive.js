@@ -342,6 +342,11 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
     );
 
 
+    const lunediSettimana =
+      DateUtils.getLunediDiData(settimana.settimana);
+    const domenicaSettimana =
+      DateUtils.addGiorni(lunediSettimana, 6);
+
     // -------------------------------------------------
     // 6. Chiamata alla Edge Function Supabase
     // -------------------------------------------------
@@ -359,13 +364,16 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
 
           body: JSON.stringify({
 
-  // Data iniziale della settimana
+  // La funzione Excel vuole sempre una settimana da LUNEDÌ a DOMENICA.
+  // Le sessioni dell'app possono iniziare un giorno qualsiasi (es. martedì):
+  // mandiamo il lunedì e la domenica della settimana della sessione.
+  // I numeri giorno (1 = lunedì ... 7 = domenica) sono già calcolati
+  // dall'app rispetto a quel lunedì.
   settimana:
-    settimana.settimana,
+    lunediSettimana,
 
-  // Data finale della sessione
   data_fine:
-    settimana.data_fine || null,
+    domenicaSettimana,
 
   // Turni da scrivere
   turni:
