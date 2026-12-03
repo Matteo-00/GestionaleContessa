@@ -437,8 +437,8 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
 
 
     showToast(
-      'Turni pubblicati, ma errore aggiornamento Excel OneDrive: ' +
-      err.message,
+      'Errore aggiornamento Excel OneDrive: ' + err.message +
+      ' — Puoi riprovare con il bottone "📊 Reinvia Turni su Excel".',
       'error'
     );
 

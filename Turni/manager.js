@@ -185,7 +185,7 @@ function renderStatoActions(settimana) {
     // Visibile a tutti gli admin (manager_turni e super_admin)
     html += `
       <button class="btn btn-secondary btn-full" id="btn-reinvia-excel" onclick="reinviaTurniExcel()">📊 Reinvia Turni su Excel</button>
-      <p style="font-size:12px;color:var(--text-muted);text-align:center">Riscrive i turni di questa settimana nel file Excel SALA su OneDrive (utile se l'invio automatico è fallito).</p>
+      <p style="font-size:12px;color:var(--text-muted);text-align:center">Riscrive i turni di questa settimana nel file Excel SALA su OneDrive Se l'invio automatico è fallito o c'è stato un problema, puoi premere qui e riprovare quante volte vuoi.</p>
     `;
   }
 
