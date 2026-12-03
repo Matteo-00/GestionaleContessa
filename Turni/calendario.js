@@ -62,6 +62,23 @@ const Calendario = (() => {
   };
   const lavora = (c) => c === 'M' || c === 'S' || c === 'MS';
 
+  // Pagina di caricamento
+  const avvio = Date.now();
+  function passoCaricamento(testo) {
+    const el = document.getElementById('calLoaderStep');
+    if (el) el.textContent = testo;
+  }
+  function nascondiCaricamento() {
+    const el = document.getElementById('calLoader');
+    if (!el || el.classList.contains('hide')) return;
+    // resta visibile almeno un attimo, così non "lampeggia"
+    const attesa = Math.max(0, 700 - (Date.now() - avvio));
+    setTimeout(() => {
+      el.classList.add('hide');
+      setTimeout(() => el.remove(), 500);
+    }, attesa);
+  }
+
   function toast(msg, type = 'info') {
     if (typeof showToast === 'function') showToast(msg, type); else alert(msg);
   }
@@ -88,6 +105,7 @@ const Calendario = (() => {
   // Avvio e accesso
   // ---------------------------------------------------------------
   async function init() {
+    passoCaricamento('Controllo l\'accesso…');
     const { data } = await sb.auth.getSession();
     const user = data.session?.user;
     if (!user) {
@@ -105,6 +123,7 @@ const Calendario = (() => {
             <br><br><a class="cal-back" href="index.html">← Torna ai Turni</a>
           </div>
         </div>`;
+      nascondiCaricamento();
       return;
     }
     state.profile = profile;
@@ -112,7 +131,7 @@ const Calendario = (() => {
 
     document.getElementById('app').innerHTML = `
       ${navbar()}
-      <div class="cal-root cal-page" id="calPage">${caricamentoHtml()}</div>
+      <div class="cal-root cal-page" id="calPage"></div>
       <div class="cal-tooltip" id="calTooltip"></div>`;
     document.addEventListener('mousemove', moveTooltip);
     window.addEventListener('resize', () => { misuraBarra(); evidenziaSezione(); });
@@ -130,8 +149,11 @@ const Calendario = (() => {
       tt.style.top = (r.bottom + 8 + tt.offsetHeight > window.innerHeight ? r.top - tt.offsetHeight - 8 : r.bottom + 8) + 'px';
     });
 
+    passoCaricamento('Aggiorno i turni pubblicati…');
     await sincronizza(true);
+    passoCaricamento('Carico lo storico della sala…');
     await carica();
+    nascondiCaricamento();
   }
 
   function navbar() {
@@ -178,7 +200,6 @@ const Calendario = (() => {
   async function carica() {
     const page = document.getElementById('calPage');
     if (state.setupError) { page.innerHTML = bannerSetup(); return; }
-    if (!state.caricato) page.innerHTML = caricamentoHtml();
     try {
       const [turni, assenze, extra] = await Promise.all([
         fetchAll(() => sb.from('storico_turni_sala').select('id,data,turno,nome,created_at').order('data').order('id')),
@@ -187,6 +208,7 @@ const Calendario = (() => {
       ]);
       state.data = { turni, assenze, extra };
       state.caricato = true;
+      passoCaricamento('Preparo il calendario…');
       costruisciIndici();
       render();
     } catch (err) {

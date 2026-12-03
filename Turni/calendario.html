@@ -16,22 +16,33 @@
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 
   <link rel="stylesheet" href="style.css?v=5">
-  <link rel="stylesheet" href="calendario.css?v=4">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📅</text></svg>">
+  <link rel="stylesheet" href="calendario.css?v=5">
+  <link rel="icon" href="../assets/IMG_5695.jpeg">
 </head>
 <body>
-  <div id="app">
-    <div style="display:flex;align-items:center;justify-content:center;min-height:100dvh;flex-direction:column;gap:16px;background:#FAF8F5">
-      <div style="font-size:48px">📅</div>
-      <div style="width:36px;height:36px;border:3px solid #E0D8C8;border-top-color:#C4B89B;border-radius:50%;animation:spin 0.8s linear infinite"></div>
+  <!-- Pagina di caricamento: sparisce quando i dati sono pronti -->
+  <div id="calLoader" class="cal-loader" role="status" aria-live="polite">
+    <div class="cal-loader-card">
+      <div class="cal-loader-logo">
+        <svg class="cal-loader-ring" viewBox="0 0 160 160" aria-hidden="true">
+          <circle class="track" cx="80" cy="80" r="74"/>
+          <circle class="arc" cx="80" cy="80" r="74"/>
+        </svg>
+        <img src="../assets/IMG_5695.jpeg" alt="La Contessa">
+      </div>
+      <h1>La Contessa</h1>
+      <p class="cal-loader-title">Il calendario si sta caricando</p>
+      <p class="cal-loader-step" id="calLoaderStep">Un attimo di pazienza…</p>
+      <div class="cal-loader-dots" aria-hidden="true"><span></span><span></span><span></span></div>
     </div>
   </div>
+  <div id="app"></div>
   <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
 
   <script src="supabase.js?v=6"></script>
   <script src="auth.js?v=6"></script>
   <script src="storico-sala.js?v=1"></script>
-  <script src="calendario.js?v=4"></script>
+  <script src="calendario.js?v=5"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => { Calendario.init(); });
   </script>
