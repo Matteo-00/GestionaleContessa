@@ -92,11 +92,15 @@ const StoricoSala = (() => {
   }
 
   // Salva tutte le sessioni pubblicate ancora presenti nell'app
-  async function sincronizzaPubblicate() {
+  async function sincronizzaPubblicate(onProgress) {
     const { data, error } = await sb.from('settimane').select('*').eq('stato', 'pubblicata');
     if (error) throw new Error(error.message);
     let righe = 0;
-    for (const s of data || []) righe += (await salvaSessione(s)).righe;
+    const tot = (data || []).length;
+    for (let i = 0; i < tot; i++) {
+      if (onProgress) onProgress(i + 1, tot);
+      righe += (await salvaSessione(data[i])).righe;
+    }
     return { sessioni: (data || []).length, righe };
   }
 

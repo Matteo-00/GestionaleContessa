@@ -188,7 +188,7 @@ const Calendario = (() => {
   async function sincronizza(silenziosa) {
     if (state.setupError) return;
     try {
-      await StoricoSala.sincronizzaPubblicate();
+      await StoricoSala.sincronizzaPubblicate((n, tot) => passoCaricamento(`Aggiorno i turni pubblicati (${n} di ${tot})…`));
       if (!silenziosa) toast('Calendario aggiornato con i turni pubblicati.', 'success');
     } catch (err) {
       if (isSetupError(err)) state.setupError = err.message;
@@ -357,28 +357,33 @@ const Calendario = (() => {
     page.innerHTML = `
       <div class="cal-sticky no-print" id="calSticky">
         <div class="cal-bar">
-          <div class="cal-period" role="group" aria-label="Mese mostrato">
-            <button class="cal-arrow" onclick="Calendario.spostaMese(-1)" title="Mese precedente" aria-label="Mese precedente">‹</button>
-            <select class="cal-sel cal-sel-month" onchange="Calendario.setMese(this.value)" aria-label="Mese">
-              ${MESI.map((n, i) => `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''}>${n}</option>`).join('')}
-            </select>
-            <select class="cal-sel" onchange="Calendario.setAnno(this.value)" aria-label="Anno">
-              ${anniDisponibili().map(a => `<option value="${a}" ${a === y ? 'selected' : ''}>${a}</option>`).join('')}
-            </select>
-            <button class="cal-arrow" onclick="Calendario.spostaMese(1)" title="Mese successivo" aria-label="Mese successivo">›</button>
-            <button class="cal-btn ghost" onclick="Calendario.vaiOggi()" ${meseOggi && state.settimana === monday(oggi) ? 'disabled' : ''} title="Torna al mese e alla settimana di oggi">Oggi</button>
-          </div>
-          <div class="cal-bar-right">
-            <label class="cal-bar-field">
-              <span>Persona</span>
-              <select class="cal-sel" onchange="Calendario.setPersona(this.value)">
-                <option value="">Tutte</option>
-                ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+          <div class="cal-box cal-box-period">
+            <span class="cal-box-label">Periodo</span>
+            <div class="cal-period" role="group" aria-label="Mese mostrato">
+              <button class="cal-arrow" onclick="Calendario.spostaMese(-1)" title="Mese precedente" aria-label="Mese precedente">‹</button>
+              <select class="cal-sel cal-sel-month" onchange="Calendario.setMese(this.value)" aria-label="Mese">
+                ${MESI.map((n, i) => `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''}>${n}</option>`).join('')}
               </select>
-            </label>
-            <button class="cal-btn" onclick="Calendario.aggiorna()" title="Riprende dall'app Turni le settimane pubblicate">Aggiorna</button>
-            ${state.aggiornato ? `<span class="cal-agg">Ultimo aggiornamento<b>${esc(fmtAgg(state.aggiornato))}</b></span>
-              ${info("L'ultima volta che sono stati salvati turni, ferie o extra. I turni si salvano da soli quando vengono pubblicati nell'app Turni.")}` : ''}
+              <select class="cal-sel" onchange="Calendario.setAnno(this.value)" aria-label="Anno">
+                ${anniDisponibili().map(a => `<option value="${a}" ${a === y ? 'selected' : ''}>${a}</option>`).join('')}
+              </select>
+              <button class="cal-arrow" onclick="Calendario.spostaMese(1)" title="Mese successivo" aria-label="Mese successivo">›</button>
+              <button class="cal-btn ghost" onclick="Calendario.vaiOggi()" ${meseOggi && state.settimana === monday(oggi) ? 'disabled' : ''} title="Torna al mese e alla settimana di oggi">Oggi</button>
+            </div>
+          </div>
+          <div class="cal-box cal-box-person">
+            <span class="cal-box-label">Persona ${info('Scegli una persona per vedere solo i suoi dati in tutte le sezioni della pagina.')}</span>
+            <select class="cal-sel" onchange="Calendario.setPersona(this.value)" aria-label="Persona">
+              <option value="">Tutte le persone</option>
+              ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="cal-box cal-box-data">
+            <span class="cal-box-label">Dati ${info("L'ultima volta che sono stati salvati turni, ferie o extra. I turni si salvano da soli quando vengono pubblicati nell'app Turni; Aggiorna li riprende subito.")}</span>
+            <div class="cal-data-row">
+              <span class="cal-agg"><span class="cal-agg-dot"></span>${state.aggiornato ? `Aggiornati il <b>${esc(fmtAgg(state.aggiornato))}</b>` : 'Nessun dato salvato'}</span>
+              <button class="cal-btn" onclick="Calendario.aggiorna()" title="Riprende dall'app Turni le settimane pubblicate">Aggiorna</button>
+            </div>
           </div>
         </div>
         <nav class="cal-tabs" id="calTabs" aria-label="Sezioni">
