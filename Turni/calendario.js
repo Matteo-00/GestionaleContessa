@@ -1,6 +1,6 @@
 // ===================================
 // CALENDARIO.JS - Calendario Sala (pagina unica, versione facile)
-// Storico turni, ferie/malattie, extra, riepilogo dell'anno e grafici.
+// Storico turni, ferie/malattie, extra, chi lavora, riepilogo e numeri.
 // Accesso: solo manager_turni e super_admin.
 // ===================================
 
@@ -20,11 +20,13 @@ const Calendario = (() => {
     profile: null,
     anno: Number(oggiISO().slice(0, 4)),
     mese: Number(oggiISO().slice(5, 7)),
-    giorno: oggiISO(),          // giorno scelto per "Chi lavora"
+    settimana: null,            // lunedì della settimana in "Chi lavora"
+    giornoSel: null,            // giorno cliccato nel calendario
     persona: '',                // '' = tutte
+    periodo: 'mese',            // numeri: 'mese' | 'anno' | 'sempre'
     sortAnno: { key: 'giorni', dir: -1 },
     setupError: null,
-    annoCaricato: null,
+    caricato: false,
     data: { turni: [], assenze: [], extra: [] },
     idx: null
   };
@@ -42,13 +44,23 @@ const Calendario = (() => {
   const monday = (s) => addDays(s, 1 - dow(s));
   const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
   const fmtLong = (s) => { const [y, m, d] = s.split('-'); return `${d}/${m}/${y}`; };
-  const fmtGiorno = (s) => `${GIORNI[dow(s) - 1]} ${Number(s.slice(8))} ${MESI[Number(s.slice(5, 7)) - 1].toLowerCase()}`;
+  const fmtDM = (s) => `${Number(s.slice(8))} ${MESI[Number(s.slice(5, 7)) - 1].toLowerCase()}`;
+  const fmtGiorno = (s) => `${GIORNI[dow(s) - 1]} ${fmtDM(s)}`;
   const fmtEuro = (n) => (Number(n) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 });
   const fmtNum = (n, dec = 0) => (Number(n) || 0).toLocaleString('it-IT', { minimumFractionDigits: dec, maximumFractionDigits: dec });
   const isAdmin = (p) => p && (p.ruolo === 'manager_turni' || p.ruolo === 'super_admin');
+  const ym = (s) => s.slice(0, 7);                                       // 'YYYY-MM'
+  const ymOf = (y, m) => `${y}-${pad(m)}`;
   const dateMese = (y, m) => Array.from({ length: daysInMonth(y, m) }, (_, i) => iso(y, m, i + 1));
   const dateAnno = (y) => { const o = []; for (let m = 1; m <= 12; m++) o.push(...dateMese(y, m)); return o; };
-  const TUTTI_MESI = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const dateTra = (a, b) => { const o = []; for (let d = a; d <= b; d = addDays(d, 1)) o.push(d); return o; };
+  const mesiTra = (a, b) => { const o = []; let [y, m] = a.split('-').map(Number); const fine = b.slice(0, 7); while (ymOf(y, m) <= fine) { o.push(ymOf(y, m)); m++; if (m > 12) { m = 1; y++; } } return o; };
+  const fmtAgg = (ts) => {
+    const d = new Date(ts);
+    if (isNaN(d)) return '';
+    return d.toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' }) + ' alle ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  };
+  const lavora = (c) => c === 'M' || c === 'S' || c === 'MS';
 
   function toast(msg, type = 'info') {
     if (typeof showToast === 'function') showToast(msg, type); else alert(msg);
@@ -96,15 +108,17 @@ const Calendario = (() => {
       return;
     }
     state.profile = profile;
+    state.settimana = monday(oggiISO());
 
     document.getElementById('app').innerHTML = `
       ${navbar()}
       <div class="cal-root cal-page" id="calPage">${caricamentoHtml()}</div>
       <div class="cal-tooltip" id="calTooltip"></div>`;
     document.addEventListener('mousemove', moveTooltip);
+    window.addEventListener('resize', misuraBarra);
 
     await sincronizza(true);
-    await caricaAnno();
+    await carica();
   }
 
   function navbar() {
@@ -134,7 +148,7 @@ const Calendario = (() => {
   const caricamentoHtml = () => `<div class="cal-card cal-loading"><div class="cal-spin"></div><p>Caricamento…</p></div>`;
 
   // ---------------------------------------------------------------
-  // Dati
+  // Dati (tutti gli anni, caricati una volta)
   // ---------------------------------------------------------------
   async function sincronizza(silenziosa) {
     if (state.setupError) return;
@@ -148,20 +162,18 @@ const Calendario = (() => {
     }
   }
 
-  async function caricaAnno() {
+  async function carica() {
     const page = document.getElementById('calPage');
     if (state.setupError) { page.innerHTML = bannerSetup(); return; }
-    page.innerHTML = caricamentoHtml();
-    const a = state.anno;
-    const ini = `${a}-01-01`, fin = `${a}-12-31`;
+    if (!state.caricato) page.innerHTML = caricamentoHtml();
     try {
       const [turni, assenze, extra] = await Promise.all([
-        fetchAll(() => sb.from('storico_turni_sala').select('id,data,turno,nome').gte('data', ini).lte('data', fin).order('data').order('id')),
-        fetchAll(() => sb.from('assenze_sala').select('*').lte('dal', fin).gte('al', ini).order('dal').order('id')),
-        fetchAll(() => sb.from('extra_sala').select('*').eq('anno', a))
+        fetchAll(() => sb.from('storico_turni_sala').select('id,data,turno,nome,created_at').order('data').order('id')),
+        fetchAll(() => sb.from('assenze_sala').select('*').order('dal').order('id')),
+        fetchAll(() => sb.from('extra_sala').select('*').order('anno').order('mese'))
       ]);
       state.data = { turni, assenze, extra };
-      state.annoCaricato = a;
+      state.caricato = true;
       costruisciIndici();
       render();
     } catch (err) {
@@ -183,8 +195,10 @@ const Calendario = (() => {
     const shifts = new Map();          // data|nome -> {p, c}
     const byDate = new Map();          // data -> {pranzo:[], cena:[]}
     const pubblicate = new Set();      // lunedì delle settimane con turni
-    const attivi = new Set();          // mese|nome con turni o assenze
+    const attivi = new Set();          // YYYY-MM|nome con turni o assenze
     const visti = new Set();
+    let primo = null, ultimo = null;
+    const estendi = (a, b) => { if (!primo || a < primo) primo = a; if (!ultimo || b > ultimo) ultimo = b; };
 
     for (const t of turni) {
       visti.add(t.nome);
@@ -196,7 +210,8 @@ const Calendario = (() => {
       d[t.turno].push(t.nome);
       byDate.set(t.data, d);
       pubblicate.add(monday(t.data));
-      attivi.add(`${Number(t.data.slice(5, 7))}|${t.nome}`);
+      attivi.add(`${ym(t.data)}|${t.nome}`);
+      estendi(t.data, t.data);
     }
     const assByName = new Map();
     for (const a of assenze) {
@@ -204,16 +219,26 @@ const Calendario = (() => {
       const l = assByName.get(a.nome) || [];
       l.push(a);
       assByName.set(a.nome, l);
-      for (const m of TUTTI_MESI) {
-        const mi = iso(state.anno, m, 1), mf = iso(state.anno, m, daysInMonth(state.anno, m));
-        if (a.dal <= mf && a.al >= mi) attivi.add(`${m}|${a.nome}`);
-      }
+      for (const x of mesiTra(a.dal, a.al)) attivi.add(`${x}|${a.nome}`);
+      estendi(a.dal, a.al);
     }
-    const extraMap = new Map();
-    for (const e of extra) { visti.add(e.nome); extraMap.set(`${e.mese}|${e.nome}`, Number(e.importo) || 0); }
+    const extraMap = new Map();        // YYYY-MM|nome -> importo
+    for (const e of extra) {
+      visti.add(e.nome);
+      extraMap.set(`${ymOf(e.anno, e.mese)}|${e.nome}`, Number(e.importo) || 0);
+      estendi(iso(e.anno, e.mese, 1), iso(e.anno, e.mese, daysInMonth(e.anno, e.mese)));
+    }
+
+    // data dell'ultimo salvataggio (turni pubblicati, ferie o extra)
+    let agg = null;
+    const piuRecente = (v) => { if (v && (!agg || v > agg)) agg = v; };
+    turni.forEach(t => piuRecente(t.created_at));
+    assenze.forEach(a => piuRecente(a.created_at));
+    extra.forEach(e => piuRecente(e.updated_at));
+    state.aggiornato = agg;
 
     const persone = [...visti].sort((a, b) => a.localeCompare(b, 'it'));
-    state.idx = { shifts, byDate, pubblicate, attivi, assByName, extraMap, persone };
+    state.idx = { shifts, byDate, pubblicate, attivi, assByName, extraMap, persone, primo, ultimo };
     if (state.persona && !visti.has(state.persona)) state.persona = '';
   }
 
@@ -223,17 +248,17 @@ const Calendario = (() => {
     if (s) return s.p && s.c ? 'MS' : (s.p ? 'M' : 'S');
     const ass = I.assByName.get(nome);
     if (ass) for (const a of ass) if (a.dal <= data && a.al >= data) return String(a.codice || '').toUpperCase();
-    if (I.pubblicate.has(monday(data)) && I.attivi.has(`${Number(data.slice(5, 7))}|${nome}`)) return 'R';
+    if (I.pubblicate.has(monday(data)) && I.attivi.has(`${ym(data)}|${nome}`)) return 'R';
     return '';
   }
 
   const NOMI_CODICI = { M: 'Pranzo', S: 'Cena', MS: 'Pranzo e cena', R: 'Riposo', F: 'Ferie', B: 'Malattia' };
   const descrCodice = (k) => NOMI_CODICI[k] || (k ? `Assenza (${k})` : '');
   const codeClass = (c) => ['M', 'S', 'MS', 'R', 'F', 'B'].includes(c) ? `c-${c}` : (c ? 'c-X' : '');
-  const lavora = (c) => c === 'M' || c === 'S' || c === 'MS';
 
+  // Statistiche di una persona su un elenco di date (e mesi per gli extra)
   function statsPersona(nome, date, mesi) {
-    const s = { nome, giorni: 0, pranzi: 0, cene: 0, riposi: 0, ferie: 0, malattia: 0, altro: 0, extra: 0, mesi: Array(12).fill(0) };
+    const s = { nome, giorni: 0, pranzi: 0, cene: 0, punta: 0, riposi: 0, ferie: 0, malattia: 0, altro: 0, extra: 0, mesi: Array(12).fill(0) };
     for (const d of date) {
       const c = codice(d, nome);
       if (lavora(c)) {
@@ -241,22 +266,24 @@ const Calendario = (() => {
         s.mesi[Number(d.slice(5, 7)) - 1]++;
         if (c !== 'S') s.pranzi++;
         if (c !== 'M') s.cene++;
+        if (dow(d) >= 5) s.punta++;
       } else if (c === 'R') s.riposi++;
       else if (c === 'F') s.ferie++;
       else if (c === 'B') s.malattia++;
       else if (c) s.altro++;
     }
-    for (const m of mesi) s.extra += state.idx.extraMap.get(`${m}|${nome}`) || 0;
+    for (const x of mesi) s.extra += state.idx.extraMap.get(`${x}|${nome}`) || 0;
     return s;
   }
 
   // Persone da mostrare nel mese: chi ha turni, assenze o extra.
   // Prima chi ha lavorato di più, poi in ordine alfabetico.
-  function personeMese(m) {
+  function personeMese(y, m) {
     const I = state.idx;
-    let p = I.persone.filter(n => I.attivi.has(`${m}|${n}`) || I.extraMap.has(`${m}|${n}`));
+    const k = ymOf(y, m);
+    let p = I.persone.filter(n => I.attivi.has(`${k}|${n}`) || I.extraMap.has(`${k}|${n}`));
     if (state.persona) p = p.filter(n => n === state.persona);
-    const date = dateMese(state.anno, m);
+    const date = dateMese(y, m);
     const g = new Map(p.map(n => [n, date.reduce((s, d) => s + (lavora(codice(d, n)) ? 1 : 0), 0)]));
     return p.sort((a, b) => g.get(b) - g.get(a) || a.localeCompare(b, 'it'));
   }
@@ -271,52 +298,58 @@ const Calendario = (() => {
     const prec = m === 1 ? `${MESI[11]} ${y - 1}` : MESI[m - 2];
     const succ = m === 12 ? `${MESI[0]} ${y + 1}` : MESI[m];
     const oggi = oggiISO();
-    const meseOggi = Number(oggi.slice(0, 4)) === y && Number(oggi.slice(5, 7)) === m;
-
-    // il giorno scelto deve stare nel mese mostrato
-    if (state.giorno.slice(0, 7) !== iso(y, m, 1).slice(0, 7)) state.giorno = meseOggi ? oggi : iso(y, m, 1);
+    const meseOggi = ym(oggi) === ymOf(y, m);
 
     page.innerHTML = `
-      <div class="cal-top no-print">
+      <div class="cal-sticky no-print" id="calSticky">
         <div class="cal-monthnav">
           <button class="cal-bigbtn" onclick="Calendario.spostaMese(-1)" title="Mese prima">◀ <span>${esc(prec)}</span></button>
           <h1 class="cal-month">${MESI[m - 1]} ${y}</h1>
           <button class="cal-bigbtn" onclick="Calendario.spostaMese(1)" title="Mese dopo"><span>${esc(succ)}</span> ▶</button>
           ${meseOggi ? '' : `<button class="cal-btn" onclick="Calendario.vaiOggi()">Torna a oggi</button>`}
         </div>
+        <nav class="cal-jump">
+          <a href="#sez-mese">📅 Calendario</a>
+          <a href="#sez-settimana">👥 Chi lavora</a>
+          <a href="#sez-assenze">🏖️ Ferie e malattie</a>
+          <a href="#sez-anno">📋 Tutto l'anno</a>
+          <a href="#sez-numeri">📈 Numeri</a>
+        </nav>
         <div class="cal-toolbar">
-          <label class="cal-field">
-            <span>Persona</span>
-            <select onchange="Calendario.setPersona(this.value)">
-              <option value="">Tutte le persone</option>
-              ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>${esc(n)}</option>`).join('')}
-            </select>
-          </label>
+          <select class="cal-select" onchange="Calendario.setPersona(this.value)" title="Mostra una sola persona">
+            <option value="">👤 Tutte le persone</option>
+            ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>👤 ${esc(n)}</option>`).join('')}
+          </select>
           <button class="cal-btn" onclick="Calendario.aggiorna()" title="Riprende dall'app i turni pubblicati">🔄 Aggiorna</button>
+          ${state.aggiornato ? `<span class="cal-agg" title="Ultima volta che sono stati salvati turni, ferie o extra">🕒 Ultimo aggiornamento:<br><b>${esc(fmtAgg(state.aggiornato))}</b></span>` : ''}
         </div>
       </div>
 
-      <nav class="cal-jump no-print">
-        <span>Vai a:</span>
-        <a href="#sez-mese">📅 Calendario</a>
-        <a href="#sez-giorno">👥 Chi lavora</a>
-        <a href="#sez-assenze">🏖️ Ferie e malattie</a>
-        <a href="#sez-anno">📋 Tutto l'anno</a>
-        <a href="#sez-grafici">📈 Numeri del mese</a>
-      </nav>
-
       ${sezioneMese()}
-      ${sezioneGiorno()}
+      ${sezioneSettimana()}
       ${sezioneAssenze()}
       ${sezioneAnno()}
-      ${sezioneGrafici()}`;
+      ${sezioneNumeri()}`;
     bindTooltips(page);
+    misuraBarra();
+  }
+
+  // altezza della barra fissa, per far fermare le sezioni subito sotto
+  function misuraBarra() {
+    const el = document.getElementById('calSticky');
+    if (el) document.documentElement.style.setProperty('--cal-sticky-h', el.offsetHeight + 'px');
+  }
+
+  function vaiA(id, smooth) {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
   }
 
   function legenda() {
     const item = (c, testo) => `<span class="leg-item"><span class="leg-box ${codeClass(c)}">${c}</span>${testo}</span>`;
     return `<div class="cal-legend">
       ${item('M', 'Pranzo')}${item('S', 'Cena')}${item('MS', 'Pranzo e cena')}${item('R', 'Riposo')}${item('F', 'Ferie')}${item('B', 'Malattia')}
+      <span class="leg-item"><span class="leg-box today-box"></span>Oggi</span>
       <span class="leg-item"><span class="leg-box empty"></span>Vuoto = turni non ancora pubblicati</span>
     </div>`;
   }
@@ -327,9 +360,10 @@ const Calendario = (() => {
     const date = dateMese(y, m);
     const oggi = oggiISO();
     const I = state.idx;
-    const persone = personeMese(m);
+    const persone = personeMese(y, m);
+    const k = ymOf(y, m);
 
-    const cls = (d) => [dow(d) === 1 ? 'mon' : '', dow(d) >= 6 ? 'we' : '', d === oggi ? 'today' : '', d === state.giorno ? 'sel' : ''].join(' ');
+    const cls = (d) => [dow(d) === 1 ? 'mon' : '', dow(d) >= 6 ? 'we' : '', d === oggi ? 'today' : '', d === state.giornoSel && d !== oggi ? 'sel' : ''].join(' ');
     const head = date.map(d => `<th class="day ${cls(d)}" onclick="Calendario.scegliGiorno('${d}')" title="${esc(fmtGiorno(d))}: vedi chi lavora">
         <span class="dnum">${Number(d.slice(8))}</span><span class="dow">${GIORNI_INIZ[dow(d) - 1]}</span></th>`).join('');
 
@@ -342,20 +376,20 @@ const Calendario = (() => {
     const righe = persone.map(n => {
       const c = { M: 0, S: 0, MS: 0, R: 0, B: 0, F: 0 };
       const celle = date.map(d => {
-        const k = codice(d, n);
-        if (k in c) c[k]++;
-        const tip = k ? `<b>${esc(n)}</b><br>${esc(fmtGiorno(d))}<br>${esc(descrCodice(k))}` : '';
-        return `<td class="${cls(d)} ${codeClass(k)}" ${tip ? `data-tip="${esc(tip)}"` : ''}>${esc(k)}</td>`;
+        const kk = codice(d, n);
+        if (kk in c) c[kk]++;
+        const tip = kk ? `<b>${esc(n)}</b><br>${esc(fmtGiorno(d))}<br>${esc(descrCodice(kk))}` : '';
+        return `<td class="${cls(d)} ${codeClass(kk)}" ${tip ? `data-tip="${esc(tip)}"` : ''}>${esc(kk)}</td>`;
       }).join('');
       const pr = c.M + c.MS, ce = c.S + c.MS, gl = c.M + c.S + c.MS;
-      const ex = I.extraMap.get(`${m}|${n}`);
+      const ex = I.extraMap.get(`${k}|${n}`);
       tot.pr += pr; tot.ce += ce; tot.gl += gl; tot.r += c.R; tot.f += c.F; tot.b += c.B; tot.ex += ex || 0;
       return `<tr>
         <td class="name person-link" data-nome="${esc(n)}" onclick="Calendario.apriPersona(this.dataset.nome)" title="Apri la scheda di ${esc(n)}">${esc(n)}</td>${celle}
         <td class="tot">${pr}</td><td class="tot">${ce}</td><td class="tot glav">${gl}</td>
         <td class="tot">${c.R}</td><td class="tot">${c.F || ''}</td><td class="tot">${c.B || ''}</td>
         <td class="tot extra"><input class="extra-input" inputmode="decimal" value="${ex != null ? esc(String(ex).replace('.', ',')) : ''}"
-             data-nome="${esc(n)}" onchange="Calendario.salvaExtra(${m}, this.dataset.nome, this)" placeholder="—" title="Scrivi l'importo e premi Invio"></td>
+             data-nome="${esc(n)}" onchange="Calendario.salvaExtra(${y}, ${m}, this.dataset.nome, this)" placeholder="—" title="Scrivi l'importo e premi Invio"></td>
       </tr>`;
     }).join('');
 
@@ -382,47 +416,89 @@ const Calendario = (() => {
               <td class="extra">${fmtEuro(tot.ex)}</td></tr></tfoot>
           </table>
         </div>` : `<p class="cal-empty">Nessun turno salvato per ${MESI[m - 1].toLowerCase()} ${y}${state.persona ? ` per ${esc(state.persona)}` : ''}.</p>`}
-        <p class="cal-help no-print">👉 Clicca su un <b>giorno</b> in alto per vedere chi lavora quel giorno. Clicca su un <b>nome</b> per la sua scheda. Nella colonna <b>Extra €</b> puoi scrivere l'importo: si salva da solo.</p>
+        <p class="cal-help no-print">👉 Clicca su un <b>giorno</b> in alto per vedere chi lavora quella settimana. Clicca su un <b>nome</b> per la sua scheda. Nella colonna <b>Extra €</b> puoi scrivere l'importo: si salva da solo.</p>
       </section>`;
   }
 
-  // --- 2. Chi lavora nel giorno scelto ---
-  function sezioneGiorno() {
-    const d = state.giorno;
+  // --- 2. Chi lavora questa settimana ---
+  function sezioneSettimana() {
+    const lun = state.settimana;
+    const giorni = Array.from({ length: 7 }, (_, i) => addDays(lun, i));
+    const oggi = oggiISO();
     const I = state.idx;
-    const x = I.byDate.get(d);
-    const pubblicato = I.pubblicate.has(monday(d));
-    const m = Number(d.slice(5, 7));
-    const nomi = (arr) => arr && arr.length
-      ? `<div class="day-names">${arr.slice().sort((a, b) => a.localeCompare(b, 'it')).map(n => `<span class="day-name ${n === state.persona ? 'hl' : ''}">${esc(n)}</span>`).join('')}</div>`
-      : `<p class="cal-empty">Nessuno</p>`;
-    // chi è a riposo, in ferie o in malattia quel giorno
-    const altri = { R: [], F: [], B: [], X: [] };
-    for (const n of I.persone) {
-      if (!I.attivi.has(`${m}|${n}`)) continue;
-      const c = codice(d, n);
-      if (c === 'R') altri.R.push(n);
-      else if (c === 'F') altri.F.push(n);
-      else if (c === 'B') altri.B.push(n);
-      else if (c && !lavora(c)) altri.X.push(`${n} (${c})`);
+    const corrente = lun === monday(oggi);
+    const pubblicata = I.pubblicate.has(lun);
+    const titolo = corrente ? 'Chi lavora questa settimana'
+      : lun === addDays(monday(oggi), 7) ? 'Chi lavora la settimana prossima'
+      : lun === addDays(monday(oggi), -7) ? 'Chi ha lavorato la settimana scorsa'
+      : 'Chi lavora';
+    const periodo = `dal ${fmtGiorno(lun).toLowerCase()} a ${fmtGiorno(giorni[6]).toLowerCase()}`;
+
+    const nomi = (arr) => arr.length
+      ? arr.slice().sort((a, b) => a.localeCompare(b, 'it')).map(n => `<div class="wk-name ${n === state.persona ? 'hl' : ''}">${esc(n)}</div>`).join('')
+      : `<div class="wk-none">—</div>`;
+
+    // ferie e malattie della settimana
+    const assenti = giorni.map(d => {
+      const out = [];
+      for (const [n, list] of I.assByName) for (const a of list) if (a.dal <= d && a.al >= d) out.push(`${n} (${NOMI_CODICI[String(a.codice).toUpperCase()] || a.codice})`);
+      return out;
+    });
+    const ciSonoAssenti = assenti.some(a => a.length);
+
+    const thCls = (d) => [d === oggi ? 'today' : '', d === state.giornoSel && d !== oggi ? 'sel' : '', dow(d) >= 6 ? 'we' : ''].join(' ');
+    const head = giorni.map(d => `<th class="${thCls(d)}">
+        ${d === oggi ? '<span class="oggi-badge">OGGI</span>' : ''}
+        <span class="wk-dow">${GIORNI[dow(d) - 1]}</span><span class="wk-date">${fmtDM(d)}</span></th>`).join('');
+    const riga = (label, color, tipo) => `<tr><th class="wk-row"><i class="dot" style="background:${color}"></i>${label}</th>${giorni.map(d => {
+      const x = I.byDate.get(d);
+      const arr = x ? x[tipo] : [];
+      return `<td class="${thCls(d)}">${x ? `<div class="wk-count">${arr.length} ${arr.length === 1 ? 'persona' : 'persone'}</div>${nomi(arr)}` : `<div class="wk-none">Nessun turno</div>`}</td>`;
+    }).join('')}</tr>`;
+
+    // riepilogo di oggi in una frase
+    let fraseOggi = '';
+    if (corrente) {
+      const x = I.byDate.get(oggi);
+      fraseOggi = x
+        ? `<p class="wk-oggi">🟨 <b>Oggi è ${esc(fmtGiorno(oggi).toLowerCase())}</b>: a pranzo lavorano <b>${x.pranzo.length}</b> persone, a cena <b>${x.cena.length}</b>. La colonna gialla è oggi.</p>`
+        : `<p class="wk-oggi">🟨 <b>Oggi è ${esc(fmtGiorno(oggi).toLowerCase())}</b>: ${pubblicata ? 'nessun turno oggi.' : 'i turni non sono ancora pubblicati.'}</p>`;
     }
-    const riga = (label, arr) => arr.length ? `<p class="day-other"><b>${label}:</b> ${arr.map(esc).join(', ')}</p>` : '';
+
     return `
-      <section class="cal-card cal-section" id="sez-giorno">
+      <section class="cal-card cal-section" id="sez-settimana">
         <div class="sec-head">
-          <h2>👥 Chi lavora ${d === oggiISO() ? 'oggi, ' : ''}${esc(fmtGiorno(d))}</h2>
+          <h2>👥 ${titolo} <small>${esc(periodo)}</small></h2>
           <div class="sec-actions no-print">
-            <button class="cal-btn" onclick="Calendario.spostaGiorno(-1)">◀ Giorno prima</button>
-            <button class="cal-btn" onclick="Calendario.spostaGiorno(1)">Giorno dopo ▶</button>
+            <button class="cal-btn" onclick="Calendario.spostaSettimana(-7)">◀ Settimana prima</button>
+            ${corrente ? '' : `<button class="cal-btn" onclick="Calendario.questaSettimana()">Questa settimana</button>`}
+            <button class="cal-btn" onclick="Calendario.spostaSettimana(7)">Settimana dopo ▶</button>
           </div>
         </div>
-        ${pubblicato ? `
-        <div class="day-grid">
-          <div class="day-box"><h3><i class="dot" style="background:${COL_PRANZO}"></i>PRANZO <span>${x?.pranzo.length || 0} persone</span></h3>${nomi(x?.pranzo)}</div>
-          <div class="day-box"><h3><i class="dot" style="background:${COL_CENA}"></i>CENA <span>${x?.cena.length || 0} persone</span></h3>${nomi(x?.cena)}</div>
+        ${fraseOggi}
+        ${pubblicata ? `
+        <div class="cal-scroll wk-desktop">
+          <table class="cal-table week-table">
+            <colgroup><col class="c-row">${giorni.map(() => '<col>').join('')}</colgroup>
+            <thead><tr><th class="wk-row"></th>${head}</tr></thead>
+            <tbody>
+              ${riga('Pranzo', COL_PRANZO, 'pranzo')}
+              ${riga('Cena', COL_CENA, 'cena')}
+              ${ciSonoAssenti ? `<tr class="wk-ass"><th class="wk-row">🏖️ Ferie o malattia</th>${giorni.map((d, i) => `<td class="${thCls(d)}">${assenti[i].map(t => `<div class="wk-name off">${esc(t)}</div>`).join('') || '<div class="wk-none">—</div>'}</td>`).join('')}</tr>` : ''}
+            </tbody>
+          </table>
         </div>
-        ${riga('A riposo', altri.R)}${riga('In ferie', altri.F)}${riga('In malattia', altri.B)}${riga('Altre assenze', altri.X)}`
-        : `<p class="cal-empty">I turni di questa settimana non sono ancora stati pubblicati.</p>`}
+        <div class="wk-mobile">${giorni.map((d, i) => {
+          const x = I.byDate.get(d);
+          const lista = (arr) => arr.length ? arr.slice().sort((a, b) => a.localeCompare(b, 'it')).map(n => `<span class="wk-name ${n === state.persona ? 'hl' : ''}">${esc(n)}</span>`).join('') : '<span class="wk-none">—</span>';
+          return `<div class="wk-card ${thCls(d)}">
+            <div class="wk-card-head">${d === oggi ? '<span class="oggi-badge">OGGI</span> ' : ''}<b>${GIORNI[dow(d) - 1]}</b> ${fmtDM(d)}</div>
+            ${x ? `<div class="wk-card-row"><span class="wk-card-lbl"><i class="dot" style="background:${COL_PRANZO}"></i>Pranzo (${x.pranzo.length})</span><div class="wk-card-names">${lista(x.pranzo)}</div></div>
+                   <div class="wk-card-row"><span class="wk-card-lbl"><i class="dot" style="background:${COL_CENA}"></i>Cena (${x.cena.length})</span><div class="wk-card-names">${lista(x.cena)}</div></div>`
+                : '<div class="wk-none">Nessun turno</div>'}
+            ${assenti[i].length ? `<div class="wk-card-row"><span class="wk-card-lbl">🏖️ Ferie o malattia</span><div class="wk-card-names">${assenti[i].map(t => `<span class="wk-name off">${esc(t)}</span>`).join('')}</div></div>` : ''}
+          </div>`;
+        }).join('')}</div>` : `<p class="cal-empty">I turni di questa settimana non sono ancora stati pubblicati.</p>`}
       </section>`;
   }
 
@@ -436,10 +512,11 @@ const Calendario = (() => {
       .sort((a, b) => a.dal.localeCompare(b.dal) || a.nome.localeCompare(b.nome, 'it'));
     const giorni = (a) => Math.round((toDate(a.al) - toDate(a.dal)) / 86400000) + 1;
     const tipo = (c) => { c = String(c).toUpperCase(); return `<span class="leg-box ${codeClass(c)}">${esc(c)}</span> ${esc(NOMI_CODICI[c] || 'Altro')}`; };
-    const def = state.giorno;
+    const oggi = oggiISO();
+    const def = state.giornoSel && ym(state.giornoSel) === ymOf(y, m) ? state.giornoSel : (ym(oggi) === ymOf(y, m) ? oggi : ini);
     return `
       <section class="cal-card cal-section" id="sez-assenze">
-        <div class="sec-head"><h2>🏖️ Ferie e malattie di ${MESI[m - 1].toLowerCase()}</h2></div>
+        <div class="sec-head"><h2>🏖️ Ferie e malattie di ${MESI[m - 1].toLowerCase()} ${y}</h2></div>
         ${lista.length ? `<div class="cal-scroll"><table class="cal-table list-table">
           <thead><tr><th class="name">Nome</th><th>Tipo</th><th>Dal</th><th>Al</th><th>Giorni</th><th>Note</th><th class="no-print"></th></tr></thead>
           <tbody>${lista.map(a => `<tr>
@@ -471,8 +548,10 @@ const Calendario = (() => {
 
   // --- 4. Tutto l'anno ---
   function righeAnno() {
-    const date = dateAnno(state.anno);
-    let righe = state.idx.persone.filter(n => !state.persona || n === state.persona).map(n => statsPersona(n, date, TUTTI_MESI));
+    const y = state.anno;
+    const date = dateAnno(y);
+    const mesi = Array.from({ length: 12 }, (_, i) => ymOf(y, i + 1));
+    let righe = state.idx.persone.filter(n => !state.persona || n === state.persona).map(n => statsPersona(n, date, mesi));
     righe = righe.filter(r => r.giorni || r.ferie || r.malattia || r.altro || r.extra);
     const { key, dir } = state.sortAnno;
     const val = (r) => /^m\d+$/.test(key) ? r.mesi[Number(key.slice(1))] : r[key];
@@ -518,18 +597,33 @@ const Calendario = (() => {
       </section>`;
   }
 
-  // --- 5. Numeri del mese ---
-  function sezioneGrafici() {
-    const y = state.anno, m = state.mese;
-    const date = dateMese(y, m);
-    const I = state.idx;
-    const filtro = (arr) => state.persona ? arr.filter(n => n === state.persona) : arr;
-    const stats = personeMese(m).map(n => statsPersona(n, date, [m]));
+  // --- 5. Numeri: del mese, dell'anno o da sempre ---
+  function periodoNumeri() {
+    const y = state.anno, m = state.mese, I = state.idx;
+    if (state.periodo === 'anno') {
+      return { date: dateAnno(y), mesi: Array.from({ length: 12 }, (_, i) => ymOf(y, i + 1)), nome: `anno ${y}`, titolo: `dell'anno ${y}` };
+    }
+    if (state.periodo === 'sempre' && I.primo) {
+      const fine = I.ultimo > oggiISO() ? I.ultimo : oggiISO();
+      return { date: dateTra(I.primo, fine), mesi: mesiTra(I.primo, fine), nome: `dal ${fmtLong(I.primo)}`, titolo: 'da sempre' };
+    }
+    return { date: dateMese(y, m), mesi: [ymOf(y, m)], nome: `${MESI[m - 1].toLowerCase()} ${y}`, titolo: `di ${MESI[m - 1].toLowerCase()} ${y}` };
+  }
 
+  function sezioneNumeri() {
+    const I = state.idx;
+    const P = periodoNumeri();
+    const setDate = new Set(P.date);
+    const filtro = (arr) => state.persona ? arr.filter(n => n === state.persona) : arr;
+    const candidati = I.persone.filter(n => !state.persona || n === state.persona);
+    const stats = candidati.map(n => statsPersona(n, P.date, P.mesi)).filter(s => s.giorni || s.ferie || s.malattia || s.extra);
+    const lav = stats.filter(s => s.giorni > 0);
+
+    // giorni con turni nel periodo
+    const giorniDati = P.date.filter(d => I.byDate.has(d));
     let giorniP = 0, totP = 0, giorniC = 0, totC = 0, maxG = null;
-    for (const d of date) {
+    for (const d of giorniDati) {
       const x = I.byDate.get(d);
-      if (!x) continue;
       const p = filtro(x.pranzo).length, c = filtro(x.cena).length;
       if (x.pranzo.length) { giorniP++; totP += p; }
       if (x.cena.length) { giorniC++; totC += c; }
@@ -538,30 +632,68 @@ const Calendario = (() => {
     const somma = (k) => stats.reduce((s, x) => s + x[k], 0);
     const kpi = (label, value, note = '') => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-value">${value}</div>${note ? `<div class="kpi-note">${note}</div>` : ''}</div>`;
 
-    const vp = date.map(d => filtro(I.byDate.get(d)?.pranzo || []).length);
-    const vc = date.map(d => filtro(I.byDate.get(d)?.cena || []).length);
-    const ch1 = barChart({
-      categories: date.map(d => String(Number(d.slice(8)))),
-      series: [{ name: 'Pranzo', color: COL_PRANZO, values: vp }, { name: 'Cena', color: COL_CENA, values: vc }],
-      stacked: true, tipLabel: (i) => fmtGiorno(date[i]), labelEvery: 2
-    });
-    const lav = stats.filter(s => s.giorni > 0).sort((a, b) => b.giorni - a.giorni);
-    const ch2 = hBarChart(lav.map(s => ({ label: s.nome, value: s.giorni, tip: `<b>${esc(s.nome)}</b><br>${s.giorni} giorni lavorati<br>${s.pranzi} pranzi · ${s.cene} cene` })), COL_PRANZO, (v) => `${v} giorni`);
+    // Grafico 1: persone in servizio (per giorno nel mese, per mese altrimenti)
+    let ch1, titolo1;
+    if (state.periodo === 'mese') {
+      const vp = P.date.map(d => filtro(I.byDate.get(d)?.pranzo || []).length);
+      const vc = P.date.map(d => filtro(I.byDate.get(d)?.cena || []).length);
+      ch1 = barChart({ categories: P.date.map(d => String(Number(d.slice(8)))), series: [{ name: 'Pranzo', color: COL_PRANZO, values: vp }, { name: 'Cena', color: COL_CENA, values: vc }], stacked: true, tipLabel: (i) => fmtGiorno(P.date[i]), labelEvery: 2 });
+      titolo1 = 'Quante persone a pranzo e a cena, giorno per giorno';
+    } else {
+      const idx = new Map(P.mesi.map((x, i) => [x, i]));
+      const vp = P.mesi.map(() => 0), vc = P.mesi.map(() => 0);
+      for (const d of giorniDati) {
+        const x = I.byDate.get(d), i = idx.get(ym(d));
+        if (i == null) continue;
+        vp[i] += filtro(x.pranzo).length; vc[i] += filtro(x.cena).length;
+      }
+      const etichetta = (x) => state.periodo === 'anno' ? MESI_BREVI[Number(x.slice(5)) - 1] : `${MESI_BREVI[Number(x.slice(5)) - 1]} ${x.slice(2, 4)}`;
+      ch1 = barChart({ categories: P.mesi.map(etichetta), series: [{ name: 'Pranzo', color: COL_PRANZO, values: vp }, { name: 'Cena', color: COL_CENA, values: vc }], stacked: true, tipLabel: (i) => `${MESI[Number(P.mesi[i].slice(5)) - 1]} ${P.mesi[i].slice(0, 4)}`, labelEvery: Math.max(1, Math.ceil(P.mesi.length / 14)) });
+      titolo1 = 'Turni coperti mese per mese (persone × servizi)';
+    }
 
+    // Grafico 2: media persone per giorno della settimana
+    const sp = Array(7).fill(0), np = Array(7).fill(0), sc = Array(7).fill(0), nc = Array(7).fill(0);
+    for (const d of giorniDati) {
+      const x = I.byDate.get(d), g = dow(d) - 1;
+      if (x.pranzo.length) { np[g]++; sp[g] += filtro(x.pranzo).length; }
+      if (x.cena.length) { nc[g]++; sc[g] += filtro(x.cena).length; }
+    }
+    const ap = sp.map((v, i) => np[i] ? +(v / np[i]).toFixed(1) : 0);
+    const ac = sc.map((v, i) => nc[i] ? +(v / nc[i]).toFixed(1) : 0);
+    const ch2 = barChart({ categories: GIORNI.map(g => g.slice(0, 3)), series: [{ name: 'Pranzo', color: COL_PRANZO, values: ap }, { name: 'Cena', color: COL_CENA, values: ac }], stacked: false, decimals: 1, tipLabel: (i) => `${GIORNI[i]} · media` });
+
+    // Grafico 3: giorni lavorati per persona
+    const ch3 = hBarChart(lav.slice().sort((a, b) => b.giorni - a.giorni).map(s => ({
+      label: s.nome, value: s.giorni,
+      tip: `<b>${esc(s.nome)}</b><br>${s.giorni} giorni lavorati<br>${s.pranzi} pranzi · ${s.cene} cene<br>${s.punta} di venerdì, sabato o domenica`
+    })), COL_PRANZO, (v) => `${fmtNum(v)} giorni`);
+
+    const opz = [['mese', `Questo mese (${MESI[state.mese - 1].toLowerCase()} ${state.anno})`], ['anno', `Tutto l'anno ${state.anno}`], ['sempre', 'Da sempre (tutti i dati salvati)']];
     return `
-      <section class="cal-card cal-section" id="sez-grafici">
-        <div class="sec-head"><h2>📈 I numeri di ${MESI[m - 1].toLowerCase()} ${y}</h2></div>
+      <section class="cal-card cal-section" id="sez-numeri">
+        <div class="sec-head">
+          <h2>📈 I numeri ${esc(P.titolo)}</h2>
+          <label class="cal-field inline no-print"><span>Guarda i numeri di:</span>
+            <select onchange="Calendario.setPeriodo(this.value)">
+              ${opz.map(([v, l]) => `<option value="${v}" ${state.periodo === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+            </select></label>
+        </div>
+        ${state.persona ? `<p class="cal-help" style="margin:0 0 12px">Stai guardando solo <b>${esc(state.persona)}</b>. Per vedere tutti scegli "Tutte le persone" in alto.</p>` : ''}
         <div class="kpi-grid">
           ${kpi('Giorni lavorati in tutto', fmtNum(somma('giorni')), state.persona ? esc(state.persona) : 'sommando tutte le persone')}
-          ${kpi('Media persone a pranzo', fmtNum(giorniP ? totP / giorniP : 0, 1), `su ${giorniP} pranzi aperti`)}
-          ${kpi('Media persone a cena', fmtNum(giorniC ? totC / giorniC : 0, 1), `su ${giorniC} cene aperte`)}
-          ${kpi('Giorno più pieno', maxG ? `${maxG.n} persone` : '—', maxG ? esc(fmtGiorno(maxG.d)) : '')}
+          ${kpi('Pranzi / Cene', `${fmtNum(somma('pranzi'))} / ${fmtNum(somma('cene'))}`, 'turni fatti')}
+          ${state.persona ? '' : kpi('Persone che hanno lavorato', fmtNum(lav.length), esc(P.nome))}
+          ${kpi('Media persone a pranzo', fmtNum(giorniP ? totP / giorniP : 0, 1), `su ${fmtNum(giorniP)} pranzi aperti`)}
+          ${kpi('Media persone a cena', fmtNum(giorniC ? totC / giorniC : 0, 1), `su ${fmtNum(giorniC)} cene aperte`)}
+          ${kpi('Giorno più pieno', maxG ? `${maxG.n} persone` : '—', maxG ? esc(`${fmtGiorno(maxG.d)} ${maxG.d.slice(0, 4)}`) : '')}
           ${kpi('Giorni di ferie / malattia', `${fmtNum(somma('ferie'))} / ${fmtNum(somma('malattia'))}`)}
-          ${kpi('Extra del mese', '€ ' + fmtEuro(somma('extra')))}
+          ${kpi('Extra', '€ ' + fmtEuro(somma('extra')), esc(P.nome))}
         </div>
         <div class="charts-grid">
-          <div class="chart"><h3>Quante persone a pranzo e a cena, giorno per giorno</h3>${ch1}</div>
-          <div class="chart"><h3>Giorni lavorati da ognuno</h3>${ch2}</div>
+          <div class="chart"><h3>${titolo1}</h3>${ch1}</div>
+          <div class="chart"><h3>Media persone per giorno della settimana</h3>${ch2}</div>
+          <div class="chart wide"><h3>Giorni lavorati da ognuno · ${esc(P.nome)}</h3>${ch3}</div>
         </div>
       </section>`;
   }
@@ -582,8 +714,8 @@ const Calendario = (() => {
   }
 
   function barChart({ categories, series, stacked, decimals = 0, tipLabel, labelEvery = 1 }) {
-    const W = 640, H = 260, L = 36, R = 8, T = 10, B = 26;
-    const n = categories.length;
+    const W = 640, H = 260, L = 40, R = 8, T = 10, B = 26;
+    const n = categories.length || 1;
     const totals = categories.map((_, i) => stacked ? series.reduce((s, se) => s + se.values[i], 0) : Math.max(...series.map(se => se.values[i])));
     const max = niceMax(Math.max(...totals, 0));
     const pw = W - L - R, ph = H - T - B;
@@ -684,26 +816,26 @@ const Calendario = (() => {
 
   // Ricarica i dati e torna alla stessa sezione
   async function ricarica(sezione) {
-    await caricaAnno();
-    document.getElementById(sezione)?.scrollIntoView({ block: 'start' });
+    await carica();
+    vaiA(sezione);
   }
 
-  async function salvaExtra(mese, nome, input) {
+  async function salvaExtra(anno, mese, nome, input) {
     const raw = input.value.trim().replace(/[€\s]/g, '').replace(/\./g, '').replace(',', '.');
-    const key = `${mese}|${nome}`;
+    const key = `${ymOf(anno, mese)}|${nome}`;
     try {
       if (raw === '') {
-        const { error } = await sb.from('extra_sala').delete().match({ anno: state.anno, mese, nome });
+        const { error } = await sb.from('extra_sala').delete().match({ anno, mese, nome });
         if (error) throw error;
         state.idx.extraMap.delete(key);
-        state.data.extra = state.data.extra.filter(e => !(e.mese === mese && e.nome === nome));
+        state.data.extra = state.data.extra.filter(e => !(e.anno === anno && e.mese === mese && e.nome === nome));
       } else {
         const importo = Number(raw);
         if (!Number.isFinite(importo)) { toast('Importo non valido: scrivi solo il numero, es. 150', 'error'); return; }
-        const { error } = await sb.from('extra_sala').upsert({ anno: state.anno, mese, nome, importo, updated_at: new Date().toISOString() }, { onConflict: 'anno,mese,nome' });
+        const { error } = await sb.from('extra_sala').upsert({ anno, mese, nome, importo, updated_at: new Date().toISOString() }, { onConflict: 'anno,mese,nome' });
         if (error) throw error;
         state.idx.extraMap.set(key, importo);
-        state.data.extra = state.data.extra.filter(e => !(e.mese === mese && e.nome === nome)).concat({ anno: state.anno, mese, nome, importo });
+        state.data.extra = state.data.extra.filter(e => !(e.anno === anno && e.mese === mese && e.nome === nome)).concat({ anno, mese, nome, importo });
       }
       input.classList.add('saved');
       toast(`Extra di ${nome} salvato.`, 'success');
@@ -717,15 +849,16 @@ const Calendario = (() => {
   // Scheda persona
   // ---------------------------------------------------------------
   function apriPersona(nome) {
-    const s = statsPersona(nome, dateAnno(state.anno), TUTTI_MESI);
-    const ch = barChart({ categories: MESI_BREVI, series: [{ name: 'Giorni lavorati', color: COL_PRANZO, values: s.mesi }], stacked: false, tipLabel: (i) => `${MESI[i]} ${state.anno}` });
+    const y = state.anno;
+    const s = statsPersona(nome, dateAnno(y), Array.from({ length: 12 }, (_, i) => ymOf(y, i + 1)));
+    const ch = barChart({ categories: MESI_BREVI, series: [{ name: 'Giorni lavorati', color: COL_PRANZO, values: s.mesi }], stacked: false, tipLabel: (i) => `${MESI[i]} ${y}` });
     const ass = (state.idx.assByName.get(nome) || []).slice().sort((a, b) => b.dal.localeCompare(a.dal));
     const kpi = (l, v) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div></div>`;
     const bg = document.createElement('div');
     bg.className = 'cal-modal-bg cal-root';
     bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
     bg.innerHTML = `<div class="cal-modal">
-      <div class="cal-modal-head"><h2>${esc(nome)} · anno ${state.anno}</h2><button class="cal-btn" onclick="this.closest('.cal-modal-bg').remove()">✕ Chiudi</button></div>
+      <div class="cal-modal-head"><h2>${esc(nome)} · anno ${y}</h2><button class="cal-btn" onclick="this.closest('.cal-modal-bg').remove()">✕ Chiudi</button></div>
       <div class="kpi-grid">
         ${kpi('Giorni lavorati', s.giorni)}${kpi('Pranzi', s.pranzi)}${kpi('Cene', s.cene)}
         ${kpi('Ferie (giorni)', s.ferie)}${kpi('Malattia (giorni)', s.malattia)}${kpi('Extra', '€ ' + fmtEuro(s.extra))}
@@ -752,10 +885,10 @@ const Calendario = (() => {
     const m = state.mese, y = state.anno;
     const date = dateMese(y, m);
     const righe = [[MESI[m - 1].toUpperCase(), ...date.map(d => Number(d.slice(8))), 'PRANZI', 'CENE', 'GIORNI LAVORATI', 'RIPOSI', 'FERIE', 'MALATTIA', 'EXTRA']];
-    for (const n of personeMese(m)) {
+    for (const n of personeMese(y, m)) {
       const codes = date.map(d => codice(d, n));
       const c = (k) => codes.filter(x => x === k).length;
-      righe.push([n, ...codes, c('M') + c('MS'), c('S') + c('MS'), c('M') + c('S') + c('MS'), c('R'), c('F'), c('B'), state.idx.extraMap.get(`${m}|${n}`) ?? '']);
+      righe.push([n, ...codes, c('M') + c('MS'), c('S') + c('MS'), c('M') + c('S') + c('MS'), c('R'), c('F'), c('B'), state.idx.extraMap.get(`${ymOf(y, m)}|${n}`) ?? '']);
     }
     scaricaExcel(`Sala ${MESI[m - 1]} ${y}.xlsx`, `${MESI[m - 1]} ${y}`, righe);
   }
@@ -777,37 +910,30 @@ const Calendario = (() => {
   // ---------------------------------------------------------------
   // Navigazione
   // ---------------------------------------------------------------
-  function vaiAMese(y, m) {
-    state.mese = m;
-    if (y !== state.annoCaricato) { state.anno = y; return caricaAnno(); }
-    render();
-  }
-
   return {
     init, logout, apriPersona, salvaExtra, aggiungiAssenza, eliminaAssenza, esportaMese, esportaAnno, stampa,
     spostaMese(d) {
       let y = state.anno, m = state.mese + d;
       if (m < 1) { m = 12; y--; } else if (m > 12) { m = 1; y++; }
-      vaiAMese(y, m);
+      state.anno = y; state.mese = m; render();
     },
-    vaiOggi() { const o = oggiISO(); state.giorno = o; vaiAMese(Number(o.slice(0, 4)), Number(o.slice(5, 7))); },
+    vaiOggi() {
+      const o = oggiISO();
+      state.anno = Number(o.slice(0, 4)); state.mese = Number(o.slice(5, 7));
+      state.settimana = monday(o); state.giornoSel = null; render();
+    },
     setPersona(v) { state.persona = v; render(); },
+    setPeriodo(v) { state.periodo = v; render(); vaiA('sez-numeri'); },
     scegliGiorno(d) {
-      state.giorno = d; render();
-      document.getElementById('sez-giorno')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      state.giornoSel = d; state.settimana = monday(d); render();
+      vaiA('sez-settimana', true);
     },
-    async spostaGiorno(n) {
-      const d = addDays(state.giorno, n);
-      state.giorno = d;
-      const y = Number(d.slice(0, 4)), m = Number(d.slice(5, 7));
-      if (y !== state.anno || m !== state.mese) await vaiAMese(y, m); else render();
-      document.getElementById('sez-giorno')?.scrollIntoView({ block: 'start' });
-    },
+    spostaSettimana(n) { state.settimana = addDays(state.settimana, n); render(); vaiA('sez-settimana'); },
+    questaSettimana() { state.settimana = monday(oggiISO()); render(); vaiA('sez-settimana'); },
     ordina(k) {
       state.sortAnno = { key: k, dir: state.sortAnno.key === k ? -state.sortAnno.dir : (k === 'nome' ? 1 : -1) };
-      render();
-      document.getElementById('sez-anno')?.scrollIntoView({ block: 'start' });
+      render(); vaiA('sez-anno');
     },
-    async aggiorna() { state.setupError = null; await sincronizza(false); await caricaAnno(); }
+    async aggiorna() { state.setupError = null; await sincronizza(false); await carica(); }
   };
 })();
