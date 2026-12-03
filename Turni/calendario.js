@@ -1,6 +1,6 @@
 // ===================================
-// CALENDARIO.JS - Calendario Sala
-// Storico turni, assenze, extra, riepiloghi e statistiche della sala.
+// CALENDARIO.JS - Calendario Sala (pagina unica, versione facile)
+// Storico turni, ferie/malattie, extra, riepilogo dell'anno e grafici.
 // Accesso: solo manager_turni e super_admin.
 // ===================================
 
@@ -10,22 +10,21 @@ const Calendario = (() => {
   const MESI_BREVI = ['GEN', 'FEB', 'MAR', 'APR', 'MAG', 'GIU', 'LUG', 'AGO', 'SET', 'OTT', 'NOV', 'DIC'];
   const GIORNI = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
   const GIORNI_INIZ = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
-  const CODICI_NOTI = { F: 'Ferie', B: 'Malattia' };
   const COL_PRANZO = '#257de0';
   const COL_CENA = '#f47230';
+  const NOTE_IMPORT = 'import file TURNI FERIE 2026';
+
+  const oggiISO = () => DateUtils.oggi();
 
   const state = {
     profile: null,
-    anno: new Date().getFullYear(),
-    mese: new Date().getMonth() + 1,   // 0 = tutto l'anno
-    vista: 'mese',
-    sel: new Set(),                     // persone selezionate (vuoto = tutte)
-    soloAttivi: true,
-    settimana: null,                    // lunedì (YYYY-MM-DD) per la vista settimana
-    sortRiep: { key: 'giorni', dir: -1 },
-    anni: [],
-    syncInfo: '',
+    anno: Number(oggiISO().slice(0, 4)),
+    mese: Number(oggiISO().slice(5, 7)),
+    giorno: oggiISO(),          // giorno scelto per "Chi lavora"
+    persona: '',                // '' = tutte
+    sortAnno: { key: 'giorni', dir: -1 },
     setupError: null,
+    annoCaricato: null,
     data: { turni: [], assenze: [], extra: [] },
     idx: null
   };
@@ -42,12 +41,14 @@ const Calendario = (() => {
   const dow = (s) => { const g = toDate(s).getUTCDay(); return g === 0 ? 7 : g; };   // 1 = lunedì
   const monday = (s) => addDays(s, 1 - dow(s));
   const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const fmtShort = (s) => { const [, m, d] = s.split('-'); return `${d}/${m}`; };
   const fmtLong = (s) => { const [y, m, d] = s.split('-'); return `${d}/${m}/${y}`; };
-  const todayISO = () => DateUtils.oggi();
+  const fmtGiorno = (s) => `${GIORNI[dow(s) - 1]} ${Number(s.slice(8))} ${MESI[Number(s.slice(5, 7)) - 1].toLowerCase()}`;
   const fmtEuro = (n) => (Number(n) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 });
   const fmtNum = (n, dec = 0) => (Number(n) || 0).toLocaleString('it-IT', { minimumFractionDigits: dec, maximumFractionDigits: dec });
   const isAdmin = (p) => p && (p.ruolo === 'manager_turni' || p.ruolo === 'super_admin');
+  const dateMese = (y, m) => Array.from({ length: daysInMonth(y, m) }, (_, i) => iso(y, m, i + 1));
+  const dateAnno = (y) => { const o = []; for (let m = 1; m <= 12; m++) o.push(...dateMese(y, m)); return o; };
+  const TUTTI_MESI = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
   function toast(msg, type = 'info') {
     if (typeof showToast === 'function') showToast(msg, type); else alert(msg);
@@ -58,7 +59,7 @@ const Calendario = (() => {
     return /(storico_turni_sala|assenze_sala|extra_sala|is_turni_admin)/.test(m) && /(exist|find|schema cache|function)/i.test(m);
   }
 
-  // Lettura di TUTTE le righe (Supabase restituisce al massimo 1000 righe per volta)
+  // Supabase restituisce al massimo 1000 righe per volta: le leggiamo a blocchi
   async function fetchAll(build) {
     const out = [];
     const step = 1000;
@@ -95,10 +96,13 @@ const Calendario = (() => {
       return;
     }
     state.profile = profile;
-    if (typeof AppState !== 'undefined') { AppState.user = user; AppState.profile = profile; }
 
-    renderShell();
-    await caricaAnni();
+    document.getElementById('app').innerHTML = `
+      ${navbar()}
+      <div class="cal-root cal-page" id="calPage">${caricamentoHtml()}</div>
+      <div class="cal-tooltip" id="calTooltip"></div>`;
+    document.addEventListener('mousemove', moveTooltip);
+
     await sincronizza(true);
     await caricaAnno();
   }
@@ -108,8 +112,8 @@ const Calendario = (() => {
     return `
       <nav class="navbar cal-navbar">
         <div class="navbar-brand">
-          <a class="cal-back" href="index.html" title="Torna ai Turni">←<span> Turni</span></a>
-          <span class="navbar-title" style="margin-left:6px">📅 Calendario Sala</span>
+          <a class="cal-back" href="index.html" title="Torna ai Turni">← Turni</a>
+          <span class="navbar-title cal-title">📅 Calendario Sala</span>
         </div>
         <div class="navbar-right">
           <span class="navbar-user">${nome}</span>
@@ -127,79 +131,51 @@ const Calendario = (() => {
     location.replace('index.html');
   }
 
-  function renderShell() {
-    document.getElementById('app').innerHTML = `
-      ${navbar()}
-      <div class="cal-root cal-page">
-        <div id="calBanner"></div>
-        <div class="cal-filters" id="calFilters"></div>
-        <div class="cal-people" id="calPeople"></div>
-        <div class="cal-tabs" id="calTabs"></div>
-        <div id="calView">${loadingHtml()}</div>
-      </div>
-      <div class="cal-tooltip" id="calTooltip"></div>`;
-    document.addEventListener('mousemove', moveTooltip);
-  }
-
-  const loadingHtml = () => `<div class="cal-card" style="text-align:center;padding:40px"><div style="width:32px;height:32px;margin:0 auto;border:3px solid #E0D8C8;border-top-color:#C4B89B;border-radius:50%;animation:spin .8s linear infinite"></div><p class="cal-muted" style="margin-top:10px">Caricamento…</p></div>`;
+  const caricamentoHtml = () => `<div class="cal-card cal-loading"><div class="cal-spin"></div><p>Caricamento…</p></div>`;
 
   // ---------------------------------------------------------------
   // Dati
   // ---------------------------------------------------------------
-  async function caricaAnni() {
-    const corrente = new Date().getFullYear();
-    let primo = corrente, ultimo = corrente;
-    try {
-      const a = await sb.from('storico_turni_sala').select('data').order('data', { ascending: true }).limit(1);
-      const b = await sb.from('storico_turni_sala').select('data').order('data', { ascending: false }).limit(1);
-      if (a.error) throw a.error;
-      if (a.data?.[0]) primo = Number(a.data[0].data.slice(0, 4));
-      if (b.data?.[0]) ultimo = Number(b.data[0].data.slice(0, 4));
-    } catch (err) {
-      if (isSetupError(err)) state.setupError = err.message;
-    }
-    state.anni = [];
-    for (let y = Math.min(primo, corrente); y <= Math.max(ultimo, corrente); y++) state.anni.push(y);
-  }
-
   async function sincronizza(silenziosa) {
     if (state.setupError) return;
     try {
-      const r = await StoricoSala.sincronizzaPubblicate();
-      state.syncInfo = r.sessioni ? `Turni pubblicati dall'app aggiornati (${r.sessioni} settimane).` : '';
+      await StoricoSala.sincronizzaPubblicate();
       if (!silenziosa) toast('Calendario aggiornato con i turni pubblicati.', 'success');
     } catch (err) {
       if (isSetupError(err)) state.setupError = err.message;
-      else if (!silenziosa) toast('Sincronizzazione non riuscita: ' + err.message, 'error');
+      else if (!silenziosa) toast('Aggiornamento non riuscito: ' + err.message, 'error');
       console.warn('[Calendario] sync:', err);
     }
   }
 
   async function caricaAnno() {
-    const v = document.getElementById('calView');
-    if (v) v.innerHTML = loadingHtml();
-    renderBanner();
-    if (state.setupError) {
-      renderFilters(); renderTabs();
-      v.innerHTML = '';
-      return;
-    }
+    const page = document.getElementById('calPage');
+    if (state.setupError) { page.innerHTML = bannerSetup(); return; }
+    page.innerHTML = caricamentoHtml();
     const a = state.anno;
     const ini = `${a}-01-01`, fin = `${a}-12-31`;
     try {
       const [turni, assenze, extra] = await Promise.all([
         fetchAll(() => sb.from('storico_turni_sala').select('id,data,turno,nome').gte('data', ini).lte('data', fin).order('data').order('id')),
-        fetchAll(() => sb.from('assenze_sala').select('*').lte('dal', fin).gte('al', ini).order('dal')),
+        fetchAll(() => sb.from('assenze_sala').select('*').lte('dal', fin).gte('al', ini).order('dal').order('id')),
         fetchAll(() => sb.from('extra_sala').select('*').eq('anno', a))
       ]);
       state.data = { turni, assenze, extra };
+      state.annoCaricato = a;
       costruisciIndici();
-      if (!state.settimana || state.settimana.slice(0, 4) != a) state.settimana = settimanaDefault();
       render();
     } catch (err) {
-      if (isSetupError(err)) { state.setupError = err.message; renderBanner(); v.innerHTML = ''; return; }
-      v.innerHTML = `<div class="cal-banner error">Errore nel caricamento: ${esc(err.message)}</div>`;
+      if (isSetupError(err)) { state.setupError = err.message; page.innerHTML = bannerSetup(); return; }
+      page.innerHTML = `<div class="cal-banner error">Errore nel caricamento: ${esc(err.message)}<br><br>
+        <button class="cal-btn" onclick="Calendario.aggiorna()">Riprova</button></div>`;
     }
+  }
+
+  function bannerSetup() {
+    return `<div class="cal-banner error">
+      <b>Il calendario non è ancora attivo.</b> Mancano le tabelle nel database.<br>
+      Su Supabase apri <b>SQL Editor</b>, incolla il contenuto del file <code>Turni/SQL_CALENDARIO_SALA.sql</code> e premi <b>Run</b>. Poi ricarica questa pagina.<br>
+      <span class="cal-muted">Dettaglio: ${esc(state.setupError)}</span></div>`;
   }
 
   function costruisciIndici() {
@@ -208,12 +184,10 @@ const Calendario = (() => {
     const byDate = new Map();          // data -> {pranzo:[], cena:[]}
     const pubblicate = new Set();      // lunedì delle settimane con turni
     const attivi = new Set();          // mese|nome con turni o assenze
-    const ordine = [];
     const visti = new Set();
-    const add = (n) => { if (!visti.has(n)) { visti.add(n); ordine.push(n); } };
 
     for (const t of turni) {
-      add(t.nome);
+      visti.add(t.nome);
       const k = `${t.data}|${t.nome}`;
       const s = shifts.get(k) || { p: false, c: false };
       if (t.turno === 'pranzo') s.p = true; else s.c = true;
@@ -226,22 +200,21 @@ const Calendario = (() => {
     }
     const assByName = new Map();
     for (const a of assenze) {
-      add(a.nome);
+      visti.add(a.nome);
       const l = assByName.get(a.nome) || [];
       l.push(a);
       assByName.set(a.nome, l);
-      // mesi toccati dall'assenza (nell'anno visualizzato)
-      for (let m = 1; m <= 12; m++) {
+      for (const m of TUTTI_MESI) {
         const mi = iso(state.anno, m, 1), mf = iso(state.anno, m, daysInMonth(state.anno, m));
         if (a.dal <= mf && a.al >= mi) attivi.add(`${m}|${a.nome}`);
       }
     }
     const extraMap = new Map();
-    for (const e of extra) { add(e.nome); extraMap.set(`${e.mese}|${e.nome}`, Number(e.importo) || 0); }
+    for (const e of extra) { visti.add(e.nome); extraMap.set(`${e.mese}|${e.nome}`, Number(e.importo) || 0); }
 
-    state.idx = { shifts, byDate, pubblicate, attivi, assByName, extraMap, persone: ordine };
-    // rimuove dalla selezione nomi che non esistono più
-    for (const n of [...state.sel]) if (!visti.has(n)) state.sel.delete(n);
+    const persone = [...visti].sort((a, b) => a.localeCompare(b, 'it'));
+    state.idx = { shifts, byDate, pubblicate, attivi, assByName, extraMap, persone };
+    if (state.persona && !visti.has(state.persona)) state.persona = '';
   }
 
   function codice(data, nome) {
@@ -254,393 +227,347 @@ const Calendario = (() => {
     return '';
   }
 
-  const codeClass = (c) => ['M', 'S', 'MS', 'R', 'F', 'B'].includes(c) ? `code-${c}` : (c ? 'code-X' : '');
-  const codeHtml = (c) => c ? `<span class="code ${codeClass(c)}">${esc(c)}</span>` : '';
+  const NOMI_CODICI = { M: 'Pranzo', S: 'Cena', MS: 'Pranzo e cena', R: 'Riposo', F: 'Ferie', B: 'Malattia' };
+  const descrCodice = (k) => NOMI_CODICI[k] || (k ? `Assenza (${k})` : '');
+  const codeClass = (c) => ['M', 'S', 'MS', 'R', 'F', 'B'].includes(c) ? `c-${c}` : (c ? 'c-X' : '');
+  const lavora = (c) => c === 'M' || c === 'S' || c === 'MS';
 
-  // Date del periodo selezionato (anno intero o mese)
-  function datePeriodo() {
-    const out = [];
-    const mesi = state.mese ? [state.mese] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    for (const m of mesi) for (let d = 1; d <= daysInMonth(state.anno, m); d++) out.push(iso(state.anno, m, d));
-    return out;
-  }
-
-  const personeFiltrate = () => state.idx.persone.filter(n => state.sel.size === 0 || state.sel.has(n));
-
-  // Statistiche di una persona su un elenco di date
-  function statsPersona(nome, date) {
-    const s = { nome, giorni: 0, pranzi: 0, cene: 0, doppi: 0, punta: 0, riposi: 0, ferie: 0, malattia: 0, altro: 0, extra: 0, mesi: Array(12).fill(0) };
+  function statsPersona(nome, date, mesi) {
+    const s = { nome, giorni: 0, pranzi: 0, cene: 0, riposi: 0, ferie: 0, malattia: 0, altro: 0, extra: 0, mesi: Array(12).fill(0) };
     for (const d of date) {
       const c = codice(d, nome);
-      if (c === 'M' || c === 'S' || c === 'MS') {
+      if (lavora(c)) {
         s.giorni++;
         s.mesi[Number(d.slice(5, 7)) - 1]++;
         if (c !== 'S') s.pranzi++;
         if (c !== 'M') s.cene++;
-        if (c === 'MS') s.doppi++;
-        if (dow(d) >= 5) s.punta++;
       } else if (c === 'R') s.riposi++;
       else if (c === 'F') s.ferie++;
       else if (c === 'B') s.malattia++;
       else if (c) s.altro++;
     }
-    const mesi = state.mese ? [state.mese] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     for (const m of mesi) s.extra += state.idx.extraMap.get(`${m}|${nome}`) || 0;
     return s;
   }
 
-  function settimanaDefault() {
-    const oggi = todayISO();
-    const lun = [...state.idx.pubblicate].sort();
-    if (!lun.length) return monday(oggi.slice(0, 4) == state.anno ? oggi : iso(state.anno, 1, 1));
-    const passate = lun.filter(l => l <= oggi);
-    return passate.length ? passate[passate.length - 1] : lun[0];
+  // Persone da mostrare nel mese: chi ha turni, assenze o extra.
+  // Prima chi ha lavorato di più, poi in ordine alfabetico.
+  function personeMese(m) {
+    const I = state.idx;
+    let p = I.persone.filter(n => I.attivi.has(`${m}|${n}`) || I.extraMap.has(`${m}|${n}`));
+    if (state.persona) p = p.filter(n => n === state.persona);
+    const date = dateMese(state.anno, m);
+    const g = new Map(p.map(n => [n, date.reduce((s, d) => s + (lavora(codice(d, n)) ? 1 : 0), 0)]));
+    return p.sort((a, b) => g.get(b) - g.get(a) || a.localeCompare(b, 'it'));
   }
 
   // ---------------------------------------------------------------
-  // Render generale
+  // Pagina unica
   // ---------------------------------------------------------------
   function render() {
-    renderBanner();
-    renderFilters();
-    renderPeople();
-    renderTabs();
-    const v = document.getElementById('calView');
-    if (!state.idx) return;
-    if (state.vista === 'mese') v.innerHTML = vistaMese();
-    else if (state.vista === 'settimana') v.innerHTML = vistaSettimana();
-    else if (state.vista === 'riepilogo') v.innerHTML = vistaRiepilogo();
-    else if (state.vista === 'statistiche') v.innerHTML = vistaStatistiche();
-    else if (state.vista === 'assenze') v.innerHTML = vistaAssenze();
-    bindTooltips(v);
+    const page = document.getElementById('calPage');
+    if (!page || !state.idx) return;
+    const y = state.anno, m = state.mese;
+    const prec = m === 1 ? `${MESI[11]} ${y - 1}` : MESI[m - 2];
+    const succ = m === 12 ? `${MESI[0]} ${y + 1}` : MESI[m];
+    const oggi = oggiISO();
+    const meseOggi = Number(oggi.slice(0, 4)) === y && Number(oggi.slice(5, 7)) === m;
+
+    // il giorno scelto deve stare nel mese mostrato
+    if (state.giorno.slice(0, 7) !== iso(y, m, 1).slice(0, 7)) state.giorno = meseOggi ? oggi : iso(y, m, 1);
+
+    page.innerHTML = `
+      <div class="cal-top no-print">
+        <div class="cal-monthnav">
+          <button class="cal-bigbtn" onclick="Calendario.spostaMese(-1)" title="Mese prima">◀ <span>${esc(prec)}</span></button>
+          <h1 class="cal-month">${MESI[m - 1]} ${y}</h1>
+          <button class="cal-bigbtn" onclick="Calendario.spostaMese(1)" title="Mese dopo"><span>${esc(succ)}</span> ▶</button>
+          ${meseOggi ? '' : `<button class="cal-btn" onclick="Calendario.vaiOggi()">Torna a oggi</button>`}
+        </div>
+        <div class="cal-toolbar">
+          <label class="cal-field">
+            <span>Persona</span>
+            <select onchange="Calendario.setPersona(this.value)">
+              <option value="">Tutte le persone</option>
+              ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+            </select>
+          </label>
+          <button class="cal-btn" onclick="Calendario.aggiorna()" title="Riprende dall'app i turni pubblicati">🔄 Aggiorna</button>
+        </div>
+      </div>
+
+      <nav class="cal-jump no-print">
+        <span>Vai a:</span>
+        <a href="#sez-mese">📅 Calendario</a>
+        <a href="#sez-giorno">👥 Chi lavora</a>
+        <a href="#sez-assenze">🏖️ Ferie e malattie</a>
+        <a href="#sez-anno">📋 Tutto l'anno</a>
+        <a href="#sez-grafici">📈 Numeri del mese</a>
+      </nav>
+
+      ${sezioneMese()}
+      ${sezioneGiorno()}
+      ${sezioneAssenze()}
+      ${sezioneAnno()}
+      ${sezioneGrafici()}`;
+    bindTooltips(page);
   }
 
-  function renderBanner() {
-    const el = document.getElementById('calBanner');
-    if (!el) return;
-    if (state.setupError) {
-      el.innerHTML = `<div class="cal-banner error">
-        <b>Il calendario non è ancora attivo.</b> Mancano le tabelle nel database.<br>
-        Su Supabase apri <b>SQL Editor</b>, incolla il contenuto del file <code>Turni/SQL_CALENDARIO_SALA.sql</code> e premi <b>Run</b>. Poi ricarica questa pagina.<br>
-        <span class="cal-muted">Dettaglio: ${esc(state.setupError)}</span></div>`;
-    } else el.innerHTML = '';
+  function legenda() {
+    const item = (c, testo) => `<span class="leg-item"><span class="leg-box ${codeClass(c)}">${c}</span>${testo}</span>`;
+    return `<div class="cal-legend">
+      ${item('M', 'Pranzo')}${item('S', 'Cena')}${item('MS', 'Pranzo e cena')}${item('R', 'Riposo')}${item('F', 'Ferie')}${item('B', 'Malattia')}
+      <span class="leg-item"><span class="leg-box empty"></span>Vuoto = turni non ancora pubblicati</span>
+    </div>`;
   }
 
-  function renderFilters() {
-    const el = document.getElementById('calFilters');
-    if (!el) return;
-    const anni = (state.anni.length ? state.anni : [state.anno]).map(y => `<option value="${y}" ${y === state.anno ? 'selected' : ''}>${y}</option>`).join('');
-    const mesi = [`<option value="0" ${state.mese === 0 ? 'selected' : ''}>Tutto l'anno</option>`]
-      .concat(MESI.map((m, i) => `<option value="${i + 1}" ${state.mese === i + 1 ? 'selected' : ''}>${m}</option>`)).join('');
-    el.innerHTML = `
-      <div class="cal-field"><label>Anno</label><select onchange="Calendario.setAnno(this.value)">${anni}</select></div>
-      <div class="cal-field"><label>Mese</label><select onchange="Calendario.setMese(this.value)">${mesi}</select></div>
-      <div class="cal-field"><label>Mostra</label>
-        <select onchange="Calendario.setSoloAttivi(this.value)">
-          <option value="1" ${state.soloAttivi ? 'selected' : ''}>Solo chi ha lavorato</option>
-          <option value="0" ${!state.soloAttivi ? 'selected' : ''}>Tutte le persone</option>
-        </select></div>
-      <div class="cal-spacer"></div>
-      <button class="cal-btn" onclick="Calendario.aggiorna()" title="Riprende i turni pubblicati dall'app e ricarica">🔄 Aggiorna</button>
-      <span class="cal-muted" style="align-self:center">${esc(state.syncInfo)}</span>`;
-  }
-
-  function renderPeople() {
-    const el = document.getElementById('calPeople');
-    if (!el || !state.idx) return;
-    const chips = state.idx.persone.map(n =>
-      `<button class="cal-chip ${state.sel.has(n) ? 'on' : ''}" onclick="Calendario.togglePersona('${esc(n).replace(/'/g, "\\'")}')">${esc(n)}</button>`).join('');
-    el.innerHTML = `<span class="cal-people-label">Persone:</span>
-      <button class="cal-chip ghost ${state.sel.size === 0 ? 'on' : ''}" onclick="Calendario.tuttePersone()">Tutte</button>${chips}`;
-  }
-
-  function renderTabs() {
-    const el = document.getElementById('calTabs');
-    if (!el) return;
-    const tabs = [['mese', '📅 Mese'], ['settimana', '🗓️ Settimana'], ['riepilogo', '📋 Riepilogo'], ['statistiche', '📈 Statistiche'], ['assenze', '🏖️ Ferie e assenze']];
-    el.innerHTML = tabs.map(([k, l]) => `<button class="cal-tab ${state.vista === k ? 'active' : ''}" onclick="Calendario.setVista('${k}')">${l}</button>`).join('');
-  }
-
-  // ---------------------------------------------------------------
-  // Vista MESE (griglia come il file TURNI FERIE)
-  // ---------------------------------------------------------------
-  function meseCorrenteVista() {
-    if (state.mese) return state.mese;
-    const oggi = todayISO();
-    return Number(oggi.slice(0, 4)) === state.anno ? Number(oggi.slice(5, 7)) : 1;
-  }
-
-  function vistaMese() {
-    const m = meseCorrenteVista();
-    const y = state.anno;
-    const nd = daysInMonth(y, m);
-    const date = Array.from({ length: nd }, (_, i) => iso(y, m, i + 1));
-    const oggi = todayISO();
+  // --- 1. Calendario del mese (come il file TURNI FERIE) ---
+  function sezioneMese() {
+    const y = state.anno, m = state.mese;
+    const date = dateMese(y, m);
+    const oggi = oggiISO();
     const I = state.idx;
+    const persone = personeMese(m);
 
-    let persone = personeFiltrate();
-    if (state.soloAttivi) persone = persone.filter(n => I.attivi.has(`${m}|${n}`) || I.extraMap.has(`${m}|${n}`));
+    const cls = (d) => [dow(d) === 1 ? 'mon' : '', dow(d) >= 6 ? 'we' : '', d === oggi ? 'today' : '', d === state.giorno ? 'sel' : ''].join(' ');
+    const head = date.map(d => `<th class="day ${cls(d)}" onclick="Calendario.scegliGiorno('${d}')" title="${esc(fmtGiorno(d))}: vedi chi lavora">
+        <span class="dnum">${Number(d.slice(8))}</span><span class="dow">${GIORNI_INIZ[dow(d) - 1]}</span></th>`).join('');
 
-    const head = date.map(d => {
-      const g = dow(d);
-      return `<th class="day ${g === 1 ? 'mon' : ''} ${d === oggi ? 'today' : ''}">${Number(d.slice(8))}<span class="dow">${GIORNI_INIZ[g - 1]}</span></th>`;
-    }).join('');
+    const quanti = (tipo, label, color) => `<tr class="count-row"><td class="name"><i class="dot" style="background:${color}"></i>${label}</td>${date.map(d => {
+      const n = I.pubblicate.has(monday(d)) ? (I.byDate.get(d)?.[tipo]?.length || 0) : '';
+      return `<td class="${cls(d)}">${n}</td>`;
+    }).join('')}<td colspan="7" class="tot-blank"></td></tr>`;
 
-    const countRow = (tipo, label) => `<tr class="count-row"><td class="sticky-col">${label}</td>${date.map(d => {
-      const pub = I.pubblicate.has(monday(d));
-      const n = pub ? (I.byDate.get(d)?.[tipo]?.length || 0) : '';
-      return `<td class="${dow(d) === 1 ? 'mon' : ''}">${n}</td>`;
-    }).join('')}<td colspan="8"></td></tr>`;
-
-    const tot = { M: 0, S: 0, MS: 0, R: 0, B: 0, F: 0, gl: 0, extra: 0 };
+    const tot = { pr: 0, ce: 0, gl: 0, r: 0, f: 0, b: 0, ex: 0 };
     const righe = persone.map(n => {
       const c = { M: 0, S: 0, MS: 0, R: 0, B: 0, F: 0 };
       const celle = date.map(d => {
         const k = codice(d, n);
         if (k in c) c[k]++;
-        const tip = k ? `<b>${esc(n)}</b><br>${GIORNI[dow(d) - 1]} ${fmtLong(d)}<br>${descrCodice(k)}` : '';
-        return `<td class="${dow(d) === 1 ? 'mon' : ''}" ${tip ? `data-tip="${esc(tip)}"` : ''}>${codeHtml(k)}</td>`;
+        const tip = k ? `<b>${esc(n)}</b><br>${esc(fmtGiorno(d))}<br>${esc(descrCodice(k))}` : '';
+        return `<td class="${cls(d)} ${codeClass(k)}" ${tip ? `data-tip="${esc(tip)}"` : ''}>${esc(k)}</td>`;
       }).join('');
-      const gl = c.M + c.S + c.MS;
+      const pr = c.M + c.MS, ce = c.S + c.MS, gl = c.M + c.S + c.MS;
       const ex = I.extraMap.get(`${m}|${n}`);
-      Object.keys(c).forEach(k => tot[k] += c[k]); tot.gl += gl; tot.extra += ex || 0;
+      tot.pr += pr; tot.ce += ce; tot.gl += gl; tot.r += c.R; tot.f += c.F; tot.b += c.B; tot.ex += ex || 0;
       return `<tr>
-        <td class="sticky-col person-link" onclick="Calendario.apriPersona('${esc(n).replace(/'/g, "\\'")}')">${esc(n)}</td>${celle}
-        <td class="tot">${c.M}</td><td class="tot">${c.S}</td><td class="tot">${c.MS}</td><td class="tot">${c.R}</td>
-        <td class="tot">${c.B}</td><td class="tot">${c.F}</td><td class="tot tot-glav">${gl}</td>
-        <td class="tot tot-extra"><input class="extra-input" inputmode="decimal" value="${ex != null ? esc(String(ex).replace('.', ',')) : ''}"
-             onchange="Calendario.salvaExtra(${m}, '${esc(n).replace(/'/g, "\\'")}', this)" placeholder="—"></td>
+        <td class="name person-link" data-nome="${esc(n)}" onclick="Calendario.apriPersona(this.dataset.nome)" title="Apri la scheda di ${esc(n)}">${esc(n)}</td>${celle}
+        <td class="tot">${pr}</td><td class="tot">${ce}</td><td class="tot glav">${gl}</td>
+        <td class="tot">${c.R}</td><td class="tot">${c.F || ''}</td><td class="tot">${c.B || ''}</td>
+        <td class="tot extra"><input class="extra-input" inputmode="decimal" value="${ex != null ? esc(String(ex).replace('.', ',')) : ''}"
+             data-nome="${esc(n)}" onchange="Calendario.salvaExtra(${m}, this.dataset.nome, this)" placeholder="—" title="Scrivi l'importo e premi Invio"></td>
       </tr>`;
     }).join('');
 
-    const nav = `
-      <button class="cal-btn small" onclick="Calendario.spostaMese(-1)" ${m === 1 ? 'disabled' : ''}>‹</button>
-      <h2>${MESI[m - 1]} ${y}</h2>
-      <button class="cal-btn small" onclick="Calendario.spostaMese(1)" ${m === 12 ? 'disabled' : ''}>›</button>`;
-
     return `
-      <div class="cal-card">
-        <div class="cal-head">${nav}<div class="cal-spacer"></div>
-          <button class="cal-btn small" onclick="Calendario.esportaMese()">⬇️ Excel</button>
-          <button class="cal-btn small" onclick="window.print()">🖨️ Stampa</button>
+      <section class="cal-card cal-section" id="sez-mese">
+        <div class="sec-head">
+          <h2>📅 Turni di ${MESI[m - 1].toLowerCase()} ${y}</h2>
+          <div class="sec-actions no-print">
+            <button class="cal-btn" onclick="Calendario.esportaMese()">⬇️ Scarica Excel</button>
+            <button class="cal-btn" onclick="Calendario.stampa()">🖨️ Stampa</button>
+          </div>
         </div>
+        ${legenda()}
         ${persone.length ? `
         <div class="cal-scroll">
-          <table class="cal-table">
-            <thead><tr><th class="sticky-col">${MESI[m - 1].toUpperCase()}</th>${head}
-              <th class="tot">M</th><th class="tot">S</th><th class="tot">MS</th><th class="tot">R</th><th class="tot">B</th><th class="tot">F</th>
-              <th class="tot tot-glav">G.LAV.</th><th class="tot tot-extra">EXTRA €</th></tr></thead>
-            <tbody>${countRow('pranzo', 'N. Pranzo')}${countRow('cena', 'N. Cena')}${righe}</tbody>
-            <tfoot><tr><td class="sticky-col">TOTALE</td><td colspan="${nd}"></td>
-              <td>${tot.M}</td><td>${tot.S}</td><td>${tot.MS}</td><td>${tot.R}</td><td>${tot.B}</td><td>${tot.F}</td>
-              <td class="tot-glav">${tot.gl}</td><td class="tot-extra num">${fmtEuro(tot.extra)}</td></tr></tfoot>
+          <table class="cal-table month-table">
+            <colgroup><col class="c-name">${date.map(() => '<col>').join('')}<col class="c-tot"><col class="c-tot"><col class="c-tot"><col class="c-tot"><col class="c-tot"><col class="c-tot"><col class="c-extra"></colgroup>
+            <thead><tr><th class="name">Nome</th>${head}
+              <th class="tot">Pranzi</th><th class="tot">Cene</th><th class="tot glav">Giorni lavorati</th>
+              <th class="tot">Riposi</th><th class="tot">Ferie</th><th class="tot">Malattia</th><th class="tot extra">Extra €</th></tr></thead>
+            <tbody>${quanti('pranzo', 'A pranzo', COL_PRANZO)}${quanti('cena', 'A cena', COL_CENA)}${righe}</tbody>
+            <tfoot><tr><td class="name">TOTALE</td><td colspan="${date.length}"></td>
+              <td>${tot.pr}</td><td>${tot.ce}</td><td class="glav">${tot.gl}</td><td>${tot.r}</td><td>${tot.f}</td><td>${tot.b}</td>
+              <td class="extra">${fmtEuro(tot.ex)}</td></tr></tfoot>
           </table>
-        </div>` : `<p class="cal-muted">Nessun dato per ${MESI[m - 1]} ${y}${state.sel.size ? ' con le persone selezionate' : ''}.</p>`}
-        ${legenda()}
-        <p class="cal-muted" style="margin-top:6px">Clicca un nome per la sua scheda. La colonna EXTRA si modifica direttamente (si salva da sola).</p>
-      </div>`;
+        </div>` : `<p class="cal-empty">Nessun turno salvato per ${MESI[m - 1].toLowerCase()} ${y}${state.persona ? ` per ${esc(state.persona)}` : ''}.</p>`}
+        <p class="cal-help no-print">👉 Clicca su un <b>giorno</b> in alto per vedere chi lavora quel giorno. Clicca su un <b>nome</b> per la sua scheda. Nella colonna <b>Extra €</b> puoi scrivere l'importo: si salva da solo.</p>
+      </section>`;
   }
 
-  function descrCodice(k) {
-    return ({ M: 'Pranzo', S: 'Cena', MS: 'Pranzo e cena', R: 'Riposo', F: 'Ferie', B: 'Malattia' })[k] || (k ? `Assenza (${esc(k)})` : '');
-  }
-
-  function legenda() {
-    return `<div class="cal-legend">
-      <span>${codeHtml('M')}Pranzo</span><span>${codeHtml('S')}Cena</span><span>${codeHtml('MS')}Pranzo e cena</span>
-      <span>${codeHtml('R')}Riposo</span><span>${codeHtml('F')}Ferie</span><span>${codeHtml('B')}Malattia</span>
-      <span class="cal-muted">R compare solo nelle settimane già pubblicate.</span></div>`;
-  }
-
-  // ---------------------------------------------------------------
-  // Vista SETTIMANA (come il foglio SALA)
-  // ---------------------------------------------------------------
-  function vistaSettimana() {
-    const lun = state.settimana;
-    const dom = addDays(lun, 6);
+  // --- 2. Chi lavora nel giorno scelto ---
+  function sezioneGiorno() {
+    const d = state.giorno;
     const I = state.idx;
-    const sel = state.sel;
-    const giorni = Array.from({ length: 7 }, (_, i) => addDays(lun, i));
-    const pub = I.pubblicate.has(lun);
+    const x = I.byDate.get(d);
+    const pubblicato = I.pubblicate.has(monday(d));
+    const m = Number(d.slice(5, 7));
     const nomi = (arr) => arr && arr.length
-      ? `<div class="week-names">${arr.map(n => `<span class="week-name ${sel.has(n) ? 'hl' : ''}">${esc(n)}</span>`).join('')}</div>`
-      : `<div class="week-empty">—</div>`;
-    const cards = giorni.map((d, i) => {
-      const x = I.byDate.get(d);
-      const chiuso = !x;
-      return `<div class="week-day ${chiuso ? 'closed' : ''}">
-        <h4>${GIORNI[i]} <small>${fmtShort(d)}</small></h4>
-        <div class="week-shift"><div class="week-shift-title"><i style="background:${COL_PRANZO}"></i>Pranzo · ${x?.pranzo.length || 0}</div>${nomi(x?.pranzo)}</div>
-        <div class="week-shift"><div class="week-shift-title"><i style="background:${COL_CENA}"></i>Cena · ${x?.cena.length || 0}</div>${nomi(x?.cena)}</div>
-      </div>`;
-    }).join('');
+      ? `<div class="day-names">${arr.slice().sort((a, b) => a.localeCompare(b, 'it')).map(n => `<span class="day-name ${n === state.persona ? 'hl' : ''}">${esc(n)}</span>`).join('')}</div>`
+      : `<p class="cal-empty">Nessuno</p>`;
+    // chi è a riposo, in ferie o in malattia quel giorno
+    const altri = { R: [], F: [], B: [], X: [] };
+    for (const n of I.persone) {
+      if (!I.attivi.has(`${m}|${n}`)) continue;
+      const c = codice(d, n);
+      if (c === 'R') altri.R.push(n);
+      else if (c === 'F') altri.F.push(n);
+      else if (c === 'B') altri.B.push(n);
+      else if (c && !lavora(c)) altri.X.push(`${n} (${c})`);
+    }
+    const riga = (label, arr) => arr.length ? `<p class="day-other"><b>${label}:</b> ${arr.map(esc).join(', ')}</p>` : '';
     return `
-      <div class="cal-card">
-        <div class="cal-head">
-          <button class="cal-btn small" onclick="Calendario.spostaSettimana(-7)">‹</button>
-          <h2>${fmtShort(lun)} – ${fmtLong(dom)}</h2>
-          <button class="cal-btn small" onclick="Calendario.spostaSettimana(7)">›</button>
-          <div class="cal-field" style="margin-left:6px"><input type="date" value="${lun}" onchange="Calendario.vaiSettimana(this.value)"></div>
-          <div class="cal-spacer"></div>
-          <button class="cal-btn small" onclick="window.print()">🖨️ Stampa</button>
+      <section class="cal-card cal-section" id="sez-giorno">
+        <div class="sec-head">
+          <h2>👥 Chi lavora ${d === oggiISO() ? 'oggi, ' : ''}${esc(fmtGiorno(d))}</h2>
+          <div class="sec-actions no-print">
+            <button class="cal-btn" onclick="Calendario.spostaGiorno(-1)">◀ Giorno prima</button>
+            <button class="cal-btn" onclick="Calendario.spostaGiorno(1)">Giorno dopo ▶</button>
+          </div>
         </div>
-        ${pub ? '' : `<p class="cal-muted" style="margin-bottom:10px">Nessun turno salvato per questa settimana.</p>`}
-        <div class="week-grid">${cards}</div>
-        ${sel.size ? `<p class="cal-muted" style="margin-top:10px">Evidenziate in nero le persone selezionate.</p>` : ''}
-      </div>`;
+        ${pubblicato ? `
+        <div class="day-grid">
+          <div class="day-box"><h3><i class="dot" style="background:${COL_PRANZO}"></i>PRANZO <span>${x?.pranzo.length || 0} persone</span></h3>${nomi(x?.pranzo)}</div>
+          <div class="day-box"><h3><i class="dot" style="background:${COL_CENA}"></i>CENA <span>${x?.cena.length || 0} persone</span></h3>${nomi(x?.cena)}</div>
+        </div>
+        ${riga('A riposo', altri.R)}${riga('In ferie', altri.F)}${riga('In malattia', altri.B)}${riga('Altre assenze', altri.X)}`
+        : `<p class="cal-empty">I turni di questa settimana non sono ancora stati pubblicati.</p>`}
+      </section>`;
   }
 
-  // ---------------------------------------------------------------
-  // Vista RIEPILOGO (per persona)
-  // ---------------------------------------------------------------
-  function righeRiepilogo() {
-    const date = datePeriodo();
-    let righe = personeFiltrate().map(n => statsPersona(n, date));
-    if (state.soloAttivi) righe = righe.filter(r => r.giorni || r.ferie || r.malattia || r.altro || r.extra);
-    const { key, dir } = state.sortRiep;
+  // --- 3. Ferie e malattie ---
+  function sezioneAssenze() {
+    const y = state.anno, m = state.mese;
+    const ini = iso(y, m, 1), fin = iso(y, m, daysInMonth(y, m));
+    const lista = state.data.assenze
+      .filter(a => a.dal <= fin && a.al >= ini)
+      .filter(a => !state.persona || a.nome === state.persona)
+      .sort((a, b) => a.dal.localeCompare(b.dal) || a.nome.localeCompare(b.nome, 'it'));
+    const giorni = (a) => Math.round((toDate(a.al) - toDate(a.dal)) / 86400000) + 1;
+    const tipo = (c) => { c = String(c).toUpperCase(); return `<span class="leg-box ${codeClass(c)}">${esc(c)}</span> ${esc(NOMI_CODICI[c] || 'Altro')}`; };
+    const def = state.giorno;
+    return `
+      <section class="cal-card cal-section" id="sez-assenze">
+        <div class="sec-head"><h2>🏖️ Ferie e malattie di ${MESI[m - 1].toLowerCase()}</h2></div>
+        ${lista.length ? `<div class="cal-scroll"><table class="cal-table list-table">
+          <thead><tr><th class="name">Nome</th><th>Tipo</th><th>Dal</th><th>Al</th><th>Giorni</th><th>Note</th><th class="no-print"></th></tr></thead>
+          <tbody>${lista.map(a => `<tr>
+            <td class="name">${esc(a.nome)}</td><td class="left">${tipo(a.codice)}</td>
+            <td>${fmtLong(a.dal)}</td><td>${fmtLong(a.al)}</td><td>${giorni(a)}</td>
+            <td class="left">${a.note && a.note !== NOTE_IMPORT ? esc(a.note) : ''}</td>
+            <td class="no-print"><button class="cal-btn small danger" onclick="Calendario.eliminaAssenza(${Number(a.id)})">Elimina</button></td></tr>`).join('')}</tbody>
+        </table></div>` : `<p class="cal-empty">Nessuna ferie o malattia in questo mese.</p>`}
+
+        <div class="ass-add no-print">
+          <h3>➕ Aggiungi ferie o malattia</h3>
+          <div class="ass-form">
+            <label class="cal-field"><span>Persona</span>
+              <select id="assNome">
+                <option value="">Scegli…</option>
+                ${state.idx.persone.map(n => `<option value="${esc(n)}" ${n === state.persona ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+                <option value="__nuova">Altra persona…</option>
+              </select></label>
+            <label class="cal-field"><span>Tipo</span>
+              <select id="assCodice"><option value="F">Ferie</option><option value="B">Malattia</option></select></label>
+            <label class="cal-field"><span>Dal giorno</span><input type="date" id="assDal" value="${def}"></label>
+            <label class="cal-field"><span>Al giorno</span><input type="date" id="assAl" value="${def}"></label>
+            <label class="cal-field wide"><span>Note (se serve)</span><input id="assNote"></label>
+            <button class="cal-btn primary big" onclick="Calendario.aggiungiAssenza()">Salva</button>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  // --- 4. Tutto l'anno ---
+  function righeAnno() {
+    const date = dateAnno(state.anno);
+    let righe = state.idx.persone.filter(n => !state.persona || n === state.persona).map(n => statsPersona(n, date, TUTTI_MESI));
+    righe = righe.filter(r => r.giorni || r.ferie || r.malattia || r.altro || r.extra);
+    const { key, dir } = state.sortAnno;
+    const val = (r) => /^m\d+$/.test(key) ? r.mesi[Number(key.slice(1))] : r[key];
     righe.sort((a, b) => {
-      const va = key.startsWith('m') && key !== 'malattia' ? a.mesi[Number(key.slice(1))] : a[key];
-      const vb = key.startsWith('m') && key !== 'malattia' ? b.mesi[Number(key.slice(1))] : b[key];
+      const va = val(a), vb = val(b);
       if (typeof va === 'string') return dir * va.localeCompare(vb, 'it');
       return dir * ((va || 0) - (vb || 0)) || a.nome.localeCompare(b.nome, 'it');
     });
     return righe;
   }
 
-  function vistaRiepilogo() {
-    const righe = righeRiepilogo();
-    const anno = !state.mese;
+  function sezioneAnno() {
+    const righe = righeAnno();
     const col = (key, label, cls = '') => {
-      const on = state.sortRiep.key === key;
-      return `<th class="sortable ${cls}" onclick="Calendario.ordina('${key}')">${label}${on ? (state.sortRiep.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+      const on = state.sortAnno.key === key;
+      return `<th class="sortable ${cls}" onclick="Calendario.ordina('${key}')" title="Clicca per ordinare">${label}${on ? (state.sortAnno.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
     };
-    const mesiHead = anno ? MESI_BREVI.map((m, i) => col('m' + i, m)).join('') : '';
-    const T = { giorni: 0, pranzi: 0, cene: 0, doppi: 0, punta: 0, riposi: 0, ferie: 0, malattia: 0, altro: 0, extra: 0, mesi: Array(12).fill(0) };
+    const T = { giorni: 0, pranzi: 0, cene: 0, ferie: 0, malattia: 0, extra: 0, mesi: Array(12).fill(0) };
     const body = righe.map(r => {
-      Object.keys(T).forEach(k => { if (k === 'mesi') r.mesi.forEach((v, i) => T.mesi[i] += v); else T[k] += r[k]; });
-      const pct = r.giorni ? Math.round(r.punta / r.giorni * 100) + '%' : '—';
+      r.mesi.forEach((v, i) => T.mesi[i] += v);
+      ['giorni', 'pranzi', 'cene', 'ferie', 'malattia', 'extra'].forEach(k => T[k] += r[k]);
       return `<tr>
-        <td class="sticky-col person-link" onclick="Calendario.apriPersona('${esc(r.nome).replace(/'/g, "\\'")}')">${esc(r.nome)}</td>
-        ${anno ? r.mesi.map(v => `<td>${v || ''}</td>`).join('') : ''}
-        <td class="tot tot-glav">${r.giorni}</td><td>${r.pranzi}</td><td>${r.cene}</td><td>${r.doppi}</td>
-        <td>${r.punta} <span class="cal-muted">(${pct})</span></td><td>${r.riposi}</td>
-        <td>${r.ferie || ''}</td><td>${r.malattia || ''}</td><td>${r.altro || ''}</td>
-        <td class="tot-extra num">${r.extra ? fmtEuro(r.extra) : ''}</td>
+        <td class="name person-link" data-nome="${esc(r.nome)}" onclick="Calendario.apriPersona(this.dataset.nome)">${esc(r.nome)}</td>
+        ${r.mesi.map((v, i) => `<td class="${i + 1 === state.mese ? 'cur' : ''}">${v || ''}</td>`).join('')}
+        <td class="tot glav">${r.giorni}</td><td>${r.pranzi}</td><td>${r.cene}</td>
+        <td>${r.ferie || ''}</td><td>${r.malattia || ''}</td><td class="extra">${r.extra ? fmtEuro(r.extra) : ''}</td>
       </tr>`;
     }).join('');
-    const periodo = state.mese ? `${MESI[state.mese - 1]} ${state.anno}` : `Anno ${state.anno}`;
     return `
-      <div class="cal-card">
-        <div class="cal-head"><h2>Riepilogo · ${periodo}</h2><div class="cal-spacer"></div>
-          <button class="cal-btn small" onclick="Calendario.esportaRiepilogo()">⬇️ Excel</button>
-          <button class="cal-btn small" onclick="window.print()">🖨️ Stampa</button></div>
-        ${righe.length ? `<div class="cal-scroll"><table class="cal-table">
-          <thead><tr>${col('nome', 'NOME', 'sticky-col')}${mesiHead}
-            ${col('giorni', 'GIORNI LAV.', 'tot-glav')}${col('pranzi', 'PRANZI')}${col('cene', 'CENE')}${col('doppi', 'DOPPI')}
-            ${col('punta', 'VEN-DOM')}${col('riposi', 'RIPOSI')}${col('ferie', 'FERIE')}${col('malattia', 'MALATTIA')}${col('altro', 'ALTRO')}
-            ${col('extra', 'EXTRA €', 'tot-extra')}</tr></thead>
+      <section class="cal-card cal-section" id="sez-anno">
+        <div class="sec-head">
+          <h2>📋 Tutto l'anno ${state.anno}: giorni lavorati</h2>
+          <div class="sec-actions no-print"><button class="cal-btn" onclick="Calendario.esportaAnno()">⬇️ Scarica Excel</button></div>
+        </div>
+        <p class="cal-help">Per ogni persona: quanti giorni ha lavorato in ogni mese. Clicca sul titolo di una colonna per ordinare.</p>
+        ${righe.length ? `<div class="cal-scroll"><table class="cal-table year-table">
+          <thead><tr>${col('nome', 'Nome', 'name')}${MESI_BREVI.map((mm, i) => col('m' + i, mm, i + 1 === state.mese ? 'cur' : '')).join('')}
+            ${col('giorni', 'Totale giorni', 'glav')}${col('pranzi', 'Pranzi')}${col('cene', 'Cene')}${col('ferie', 'Ferie')}${col('malattia', 'Malattia')}${col('extra', 'Extra €', 'extra')}</tr></thead>
           <tbody>${body}</tbody>
-          <tfoot><tr><td class="sticky-col">TOTALE</td>${anno ? T.mesi.map(v => `<td>${v}</td>`).join('') : ''}
-            <td class="tot-glav">${T.giorni}</td><td>${T.pranzi}</td><td>${T.cene}</td><td>${T.doppi}</td><td>${T.punta}</td><td>${T.riposi}</td>
-            <td>${T.ferie}</td><td>${T.malattia}</td><td>${T.altro}</td><td class="tot-extra num">${fmtEuro(T.extra)}</td></tr></tfoot>
-        </table></div>` : `<p class="cal-muted">Nessun dato nel periodo.</p>`}
-        <p class="cal-muted" style="margin-top:8px">Giorni lavorati = giorni con almeno un turno (pranzo e cena nello stesso giorno contano 1, e sono nei DOPPI). VEN-DOM = giorni lavorati di venerdì, sabato o domenica. Clicca sulle intestazioni per ordinare.</p>
-      </div>`;
+          <tfoot><tr><td class="name">TOTALE</td>${T.mesi.map((v, i) => `<td class="${i + 1 === state.mese ? 'cur' : ''}">${v}</td>`).join('')}
+            <td class="glav">${T.giorni}</td><td>${T.pranzi}</td><td>${T.cene}</td><td>${T.ferie}</td><td>${T.malattia}</td><td class="extra">${fmtEuro(T.extra)}</td></tr></tfoot>
+        </table></div>` : `<p class="cal-empty">Nessun dato per il ${state.anno}.</p>`}
+      </section>`;
   }
 
-  // ---------------------------------------------------------------
-  // Vista STATISTICHE
-  // ---------------------------------------------------------------
-  function vistaStatistiche() {
-    const date = datePeriodo();
+  // --- 5. Numeri del mese ---
+  function sezioneGrafici() {
+    const y = state.anno, m = state.mese;
+    const date = dateMese(y, m);
     const I = state.idx;
-    const persone = personeFiltrate();
-    const setP = new Set(persone);
-    const tutte = state.sel.size === 0;
-    const stats = persone.map(n => statsPersona(n, date)).filter(s => s.giorni || s.ferie || s.malattia || s.extra);
-    const lavorato = stats.filter(s => s.giorni > 0);
+    const filtro = (arr) => state.persona ? arr.filter(n => n === state.persona) : arr;
+    const stats = personeMese(m).map(n => statsPersona(n, date, [m]));
 
-    let pranzi = 0, cene = 0, giorniPers = 0, ferie = 0, malattia = 0, extra = 0;
-    stats.forEach(s => { pranzi += s.pranzi; cene += s.cene; giorniPers += s.giorni; ferie += s.ferie; malattia += s.malattia; extra += s.extra; });
-
-    // Media persone per servizio (sui giorni con quel servizio aperto)
     let giorniP = 0, totP = 0, giorniC = 0, totC = 0, maxG = null;
     for (const d of date) {
       const x = I.byDate.get(d);
       if (!x) continue;
-      const p = tutte ? x.pranzo.length : x.pranzo.filter(n => setP.has(n)).length;
-      const c = tutte ? x.cena.length : x.cena.filter(n => setP.has(n)).length;
+      const p = filtro(x.pranzo).length, c = filtro(x.cena).length;
       if (x.pranzo.length) { giorniP++; totP += p; }
       if (x.cena.length) { giorniC++; totC += c; }
       if (!maxG || p + c > maxG.n) maxG = { d, n: p + c };
     }
-
+    const somma = (k) => stats.reduce((s, x) => s + x[k], 0);
     const kpi = (label, value, note = '') => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-value">${value}</div>${note ? `<div class="kpi-note">${note}</div>` : ''}</div>`;
-    const periodo = state.mese ? `${MESI[state.mese - 1]} ${state.anno}` : `anno ${state.anno}`;
-    const chi = tutte ? 'tutta la sala' : `${persone.length} ${persone.length === 1 ? 'persona' : 'persone'} selezionate`;
 
-    // Grafico 1: servizi per mese (o per giorno se è selezionato un mese)
-    let cat, vp, vc, titolo1;
-    if (state.mese) {
-      cat = date.map(d => String(Number(d.slice(8))));
-      vp = date.map(d => { const x = I.byDate.get(d); return x ? (tutte ? x.pranzo.length : x.pranzo.filter(n => setP.has(n)).length) : 0; });
-      vc = date.map(d => { const x = I.byDate.get(d); return x ? (tutte ? x.cena.length : x.cena.filter(n => setP.has(n)).length) : 0; });
-      titolo1 = `Persone in servizio per giorno · ${MESI[state.mese - 1]}`;
-    } else {
-      cat = MESI_BREVI.slice();
-      vp = Array(12).fill(0); vc = Array(12).fill(0);
-      for (const d of date) {
-        const x = I.byDate.get(d); if (!x) continue;
-        const m = Number(d.slice(5, 7)) - 1;
-        vp[m] += tutte ? x.pranzo.length : x.pranzo.filter(n => setP.has(n)).length;
-        vc[m] += tutte ? x.cena.length : x.cena.filter(n => setP.has(n)).length;
-      }
-      titolo1 = `Turni per mese (persone × servizi) · ${state.anno}`;
-    }
-    const tipLabel1 = state.mese ? (i) => `${GIORNI[dow(date[i]) - 1]} ${fmtLong(date[i])}` : (i) => `${MESI[i]} ${state.anno}`;
-    const ch1 = barChart({ categories: cat, series: [{ name: 'Pranzo', color: COL_PRANZO, values: vp }, { name: 'Cena', color: COL_CENA, values: vc }], stacked: true, tipLabel: tipLabel1, labelEvery: state.mese ? 2 : 1 });
-
-    // Grafico 2: media persone per giorno della settimana
-    const sp = Array(7).fill(0), np = Array(7).fill(0), sc = Array(7).fill(0), nc = Array(7).fill(0);
-    for (const d of date) {
-      const x = I.byDate.get(d); if (!x) continue;
-      const g = dow(d) - 1;
-      if (x.pranzo.length) { np[g]++; sp[g] += tutte ? x.pranzo.length : x.pranzo.filter(n => setP.has(n)).length; }
-      if (x.cena.length) { nc[g]++; sc[g] += tutte ? x.cena.length : x.cena.filter(n => setP.has(n)).length; }
-    }
-    const ap = sp.map((v, i) => np[i] ? +(v / np[i]).toFixed(1) : 0);
-    const ac = sc.map((v, i) => nc[i] ? +(v / nc[i]).toFixed(1) : 0);
-    const ch2 = barChart({ categories: GIORNI.map(g => g.slice(0, 3)), series: [{ name: 'Pranzo', color: COL_PRANZO, values: ap }, { name: 'Cena', color: COL_CENA, values: ac }], stacked: false, decimals: 1, tipLabel: (i) => `${GIORNI[i]} · media sui giorni aperti` });
-
-    // Grafico 3: giorni lavorati per persona
-    const perGiorni = lavorato.slice().sort((a, b) => b.giorni - a.giorni);
-    const ch3 = hBarChart(perGiorni.map(s => ({ label: s.nome, value: s.giorni, tip: `<b>${esc(s.nome)}</b><br>${s.giorni} giorni lavorati<br>${s.pranzi} pranzi · ${s.cene} cene · ${s.doppi} doppi` })), COL_PRANZO, (v) => fmtNum(v));
-
-    // Grafico 4: quota ven-sab-dom
-    const perPunta = lavorato.filter(s => s.giorni >= 3).map(s => ({ ...s, q: s.punta / s.giorni })).sort((a, b) => b.q - a.q);
-    const ch4 = hBarChart(perPunta.map(s => ({ label: s.nome, value: Math.round(s.q * 100), tip: `<b>${esc(s.nome)}</b><br>${s.punta} giorni su ${s.giorni} di venerdì, sabato o domenica (${Math.round(s.q * 100)}%)` })), COL_PRANZO, (v) => v + '%', 100);
+    const vp = date.map(d => filtro(I.byDate.get(d)?.pranzo || []).length);
+    const vc = date.map(d => filtro(I.byDate.get(d)?.cena || []).length);
+    const ch1 = barChart({
+      categories: date.map(d => String(Number(d.slice(8)))),
+      series: [{ name: 'Pranzo', color: COL_PRANZO, values: vp }, { name: 'Cena', color: COL_CENA, values: vc }],
+      stacked: true, tipLabel: (i) => fmtGiorno(date[i]), labelEvery: 2
+    });
+    const lav = stats.filter(s => s.giorni > 0).sort((a, b) => b.giorni - a.giorni);
+    const ch2 = hBarChart(lav.map(s => ({ label: s.nome, value: s.giorni, tip: `<b>${esc(s.nome)}</b><br>${s.giorni} giorni lavorati<br>${s.pranzi} pranzi · ${s.cene} cene` })), COL_PRANZO, (v) => `${v} giorni`);
 
     return `
-      <div class="kpi-grid">
-        ${kpi('Giorni lavorati', fmtNum(giorniPers), `${chi} · ${periodo}`)}
-        ${kpi('Pranzi / Cene', `${fmtNum(pranzi)} / ${fmtNum(cene)}`, 'turni coperti')}
-        ${kpi('Persone che hanno lavorato', fmtNum(lavorato.length))}
-        ${kpi('Media a pranzo', fmtNum(giorniP ? totP / giorniP : 0, 1), `su ${giorniP} pranzi aperti`)}
-        ${kpi('Media a cena', fmtNum(giorniC ? totC / giorniC : 0, 1), `su ${giorniC} cene aperte`)}
-        ${kpi('Giorno più pieno', maxG ? `${maxG.n}` : '—', maxG ? `${GIORNI[dow(maxG.d) - 1]} ${fmtLong(maxG.d)}` : '')}
-        ${kpi('Ferie / Malattia', `${fmtNum(ferie)} / ${fmtNum(malattia)}`, 'giorni')}
-        ${kpi('Extra', '€ ' + fmtEuro(extra), periodo)}
-      </div>
-      <div class="charts-grid">
-        <div class="cal-card chart"><h3>${titolo1}</h3><div class="cal-sub">Quante persone hanno coperto pranzo e cena.</div>${ch1}</div>
-        <div class="cal-card chart"><h3>Media persone per giorno della settimana</h3><div class="cal-sub">Solo i giorni in cui il servizio era aperto.</div>${ch2}</div>
-        <div class="cal-card chart"><h3>Giorni lavorati per persona</h3><div class="cal-sub">${periodo}</div>${ch3}</div>
-        <div class="cal-card chart"><h3>Quota di venerdì, sabato e domenica</h3><div class="cal-sub">Su 100 giorni lavorati, quanti nei giorni di punta (chi ha almeno 3 giorni).</div>${ch4}</div>
-      </div>`;
+      <section class="cal-card cal-section" id="sez-grafici">
+        <div class="sec-head"><h2>📈 I numeri di ${MESI[m - 1].toLowerCase()} ${y}</h2></div>
+        <div class="kpi-grid">
+          ${kpi('Giorni lavorati in tutto', fmtNum(somma('giorni')), state.persona ? esc(state.persona) : 'sommando tutte le persone')}
+          ${kpi('Media persone a pranzo', fmtNum(giorniP ? totP / giorniP : 0, 1), `su ${giorniP} pranzi aperti`)}
+          ${kpi('Media persone a cena', fmtNum(giorniC ? totC / giorniC : 0, 1), `su ${giorniC} cene aperte`)}
+          ${kpi('Giorno più pieno', maxG ? `${maxG.n} persone` : '—', maxG ? esc(fmtGiorno(maxG.d)) : '')}
+          ${kpi('Giorni di ferie / malattia', `${fmtNum(somma('ferie'))} / ${fmtNum(somma('malattia'))}`)}
+          ${kpi('Extra del mese', '€ ' + fmtEuro(somma('extra')))}
+        </div>
+        <div class="charts-grid">
+          <div class="chart"><h3>Quante persone a pranzo e a cena, giorno per giorno</h3>${ch1}</div>
+          <div class="chart"><h3>Giorni lavorati da ognuno</h3>${ch2}</div>
+        </div>
+      </section>`;
   }
 
   // ---------------------------------------------------------------
-  // Grafici SVG
+  // Grafici
   // ---------------------------------------------------------------
   function niceMax(v) {
     if (v <= 0) return 1;
@@ -652,11 +579,6 @@ const Calendario = (() => {
     if (h <= 0) return '';
     r = Math.min(r, w / 2, h);
     return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
-  }
-  function rightRounded(x, y, w, h, r) {
-    if (w <= 0) return '';
-    r = Math.min(r, h / 2, w);
-    return `M${x},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x}Z`;
   }
 
   function barChart({ categories, series, stacked, decimals = 0, tipLabel, labelEvery = 1 }) {
@@ -699,14 +621,13 @@ const Calendario = (() => {
       bars += `<rect class="hit" x="${L + i * band}" y="${T}" width="${band}" height="${ph}" data-tip="${esc(tip)}"/>`;
       if (i % labelEvery === 0) g += `<text x="${L + i * band + band / 2}" y="${H - 8}" text-anchor="middle">${esc(c)}</text>`;
     });
-    const legend = `<div class="chart-legend">${series.map(se => `<span><i style="background:${se.color}"></i>${se.name}</span>`).join('')}</div>`;
-    const table = `<details><summary class="chart-table-toggle">Mostra i numeri</summary><div class="cal-scroll" style="max-height:240px;margin-top:6px"><table class="cal-table"><thead><tr><th class="sticky-col"></th>${series.map(se => `<th>${se.name}</th>`).join('')}</tr></thead><tbody>${categories.map((c, i) => `<tr><td class="sticky-col">${esc(tipLabel ? tipLabel(i) : c)}</td>${series.map(se => `<td>${fmtNum(se.values[i], decimals)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
-    return `${legend}<svg viewBox="0 0 ${W} ${H}" role="img"><g class="axis">${g}</g>${bars}</svg>${table}`;
+    const legend = series.length > 1 ? `<div class="chart-legend">${series.map(se => `<span><i style="background:${se.color}"></i>${se.name}</span>`).join('')}</div>` : '';
+    return `${legend}<svg viewBox="0 0 ${W} ${H}" role="img"><g class="axis">${g}</g>${bars}</svg>`;
   }
 
-  function hBarChart(items, color, fmt, fixedMax) {
-    if (!items.length) return `<p class="cal-muted">Nessun dato.</p>`;
-    const max = fixedMax || niceMax(Math.max(...items.map(i => i.value)));
+  function hBarChart(items, color, fmt) {
+    if (!items.length) return `<p class="cal-empty">Nessun dato.</p>`;
+    const max = niceMax(Math.max(...items.map(i => i.value)));
     return `<div class="hbars">${items.map(it => `
       <div class="hbar-row" data-tip="${esc(it.tip || '')}">
         <span class="hbar-label">${esc(it.label)}</span>
@@ -732,73 +653,43 @@ const Calendario = (() => {
   }
 
   // ---------------------------------------------------------------
-  // Vista ASSENZE
+  // Ferie, malattie ed extra
   // ---------------------------------------------------------------
-  function vistaAssenze() {
-    const persone = state.idx.persone;
-    const lista = state.data.assenze
-      .filter(a => state.sel.size === 0 || state.sel.has(a.nome))
-      .filter(a => !state.mese || (a.dal <= iso(state.anno, state.mese, daysInMonth(state.anno, state.mese)) && a.al >= iso(state.anno, state.mese, 1)))
-      .sort((a, b) => b.dal.localeCompare(a.dal));
-    const giorni = (a) => Math.round((toDate(a.al) - toDate(a.dal)) / 86400000) + 1;
-    const oggi = todayISO();
-    return `
-      <div class="cal-card">
-        <h3>Aggiungi ferie, malattia o altra assenza</h3>
-        <div class="cal-sub">Compare da sola nel mese, nel riepilogo e nelle statistiche.</div>
-        <div class="ass-form">
-          <div class="cal-field"><label>Persona</label>
-            <input list="calPersoneList" id="assNome" placeholder="Nome" autocomplete="off">
-            <datalist id="calPersoneList">${persone.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div>
-          <div class="cal-field"><label>Dal</label><input type="date" id="assDal" value="${oggi}"></div>
-          <div class="cal-field"><label>Al</label><input type="date" id="assAl" value="${oggi}"></div>
-          <div class="cal-field"><label>Tipo</label>
-            <select id="assCodice"><option value="F">F · Ferie</option><option value="B">B · Malattia</option><option value="BO">BO</option><option value="ALTRO">Altro…</option></select></div>
-          <div class="cal-field note"><label>Note</label><input id="assNote" placeholder="facoltativo"></div>
-          <button class="cal-btn primary" onclick="Calendario.aggiungiAssenza()">➕ Aggiungi</button>
-        </div>
-      </div>
-      <div class="cal-card">
-        <h3>Assenze ${state.mese ? `· ${MESI[state.mese - 1]} ` : ''}${state.anno}</h3>
-        ${lista.length ? `<div class="cal-scroll"><table class="cal-table">
-          <thead><tr><th class="sticky-col">NOME</th><th>TIPO</th><th>DAL</th><th>AL</th><th>GIORNI</th><th>NOTE</th><th></th></tr></thead>
-          <tbody>${lista.map(a => `<tr>
-            <td class="sticky-col">${esc(a.nome)}</td><td>${codeHtml(String(a.codice).toUpperCase())} ${esc(CODICI_NOTI[String(a.codice).toUpperCase()] || '')}</td>
-            <td>${fmtLong(a.dal)}</td><td>${fmtLong(a.al)}</td><td>${giorni(a)}</td>
-            <td style="text-align:left">${esc(a.note || '')}</td>
-            <td><button class="cal-btn small danger" onclick="Calendario.eliminaAssenza(${Number(a.id)})">Elimina</button></td></tr>`).join('')}</tbody>
-        </table></div>` : `<p class="cal-muted">Nessuna assenza registrata nel periodo.</p>`}
-      </div>`;
-  }
-
   async function aggiungiAssenza() {
-    const nome = StoricoSala.normalizza(document.getElementById('assNome').value);
+    let nome = document.getElementById('assNome').value;
+    if (nome === '__nuova') nome = prompt('Nome della persona:') || '';
+    nome = StoricoSala.normalizza(nome);
     const dal = document.getElementById('assDal').value;
     const al = document.getElementById('assAl').value;
-    let codice = document.getElementById('assCodice').value;
+    const codice = document.getElementById('assCodice').value;
     const note = document.getElementById('assNote').value.trim();
-    if (codice === 'ALTRO') {
-      codice = (prompt('Codice da usare (es. P = permesso):') || '').trim().toUpperCase();
-      if (!codice) return;
-    }
-    if (!nome || !dal || !al) return toast('Compila persona e date.', 'error');
-    if (al < dal) return toast('La data "Al" deve essere uguale o dopo "Dal".', 'error');
+    if (!nome) return toast('Scegli la persona.', 'error');
+    if (!dal || !al) return toast('Scegli le date.', 'error');
+    if (al < dal) return toast('Il giorno "Al" deve essere uguale o dopo il giorno "Dal".', 'error');
     const { error } = await sb.from('assenze_sala').insert({ nome, dal, al, codice, note: note || null });
     if (error) return toast('Errore: ' + error.message, 'error');
-    toast('Assenza aggiunta.', 'success');
-    await caricaAnno();
+    toast(`${codice === 'F' ? 'Ferie' : 'Malattia'} salvata per ${nome}.`, 'success');
+    await ricarica('sez-assenze');
   }
 
   async function eliminaAssenza(id) {
-    if (!confirm('Eliminare questa assenza?')) return;
+    const a = state.data.assenze.find(x => Number(x.id) === id);
+    const testo = a ? `${a.nome}: ${NOMI_CODICI[String(a.codice).toUpperCase()] || a.codice} dal ${fmtLong(a.dal)} al ${fmtLong(a.al)}` : 'questa assenza';
+    if (!confirm(`Vuoi eliminare ${testo}?`)) return;
     const { error } = await sb.from('assenze_sala').delete().eq('id', id);
     if (error) return toast('Errore: ' + error.message, 'error');
-    toast('Assenza eliminata.', 'success');
+    toast('Eliminata.', 'success');
+    await ricarica('sez-assenze');
+  }
+
+  // Ricarica i dati e torna alla stessa sezione
+  async function ricarica(sezione) {
     await caricaAnno();
+    document.getElementById(sezione)?.scrollIntoView({ block: 'start' });
   }
 
   async function salvaExtra(mese, nome, input) {
-    const raw = input.value.trim().replace(/\./g, '').replace(',', '.');
+    const raw = input.value.trim().replace(/[€\s]/g, '').replace(/\./g, '').replace(',', '.');
     const key = `${mese}|${nome}`;
     try {
       if (raw === '') {
@@ -808,14 +699,15 @@ const Calendario = (() => {
         state.data.extra = state.data.extra.filter(e => !(e.mese === mese && e.nome === nome));
       } else {
         const importo = Number(raw);
-        if (!Number.isFinite(importo)) { toast('Importo non valido.', 'error'); return; }
+        if (!Number.isFinite(importo)) { toast('Importo non valido: scrivi solo il numero, es. 150', 'error'); return; }
         const { error } = await sb.from('extra_sala').upsert({ anno: state.anno, mese, nome, importo, updated_at: new Date().toISOString() }, { onConflict: 'anno,mese,nome' });
         if (error) throw error;
         state.idx.extraMap.set(key, importo);
         state.data.extra = state.data.extra.filter(e => !(e.mese === mese && e.nome === nome)).concat({ anno: state.anno, mese, nome, importo });
       }
       input.classList.add('saved');
-      setTimeout(() => input.classList.remove('saved'), 1200);
+      toast(`Extra di ${nome} salvato.`, 'success');
+      setTimeout(() => input.classList.remove('saved'), 1500);
     } catch (err) {
       toast('Extra non salvato: ' + err.message, 'error');
     }
@@ -825,89 +717,97 @@ const Calendario = (() => {
   // Scheda persona
   // ---------------------------------------------------------------
   function apriPersona(nome) {
-    const date = [];
-    for (let m = 1; m <= 12; m++) for (let d = 1; d <= daysInMonth(state.anno, m); d++) date.push(iso(state.anno, m, d));
-    const s = statsPersona(nome, date);
-    let extraAnno = 0;
-    for (let m = 1; m <= 12; m++) extraAnno += state.idx.extraMap.get(`${m}|${nome}`) || 0;
+    const s = statsPersona(nome, dateAnno(state.anno), TUTTI_MESI);
     const ch = barChart({ categories: MESI_BREVI, series: [{ name: 'Giorni lavorati', color: COL_PRANZO, values: s.mesi }], stacked: false, tipLabel: (i) => `${MESI[i]} ${state.anno}` });
     const ass = (state.idx.assByName.get(nome) || []).slice().sort((a, b) => b.dal.localeCompare(a.dal));
-    const ultimi = state.data.turni.filter(t => t.nome === nome).slice(-12).reverse();
     const kpi = (l, v) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div></div>`;
     const bg = document.createElement('div');
     bg.className = 'cal-modal-bg cal-root';
     bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
     bg.innerHTML = `<div class="cal-modal">
-      <div class="cal-modal-head"><h2>${esc(nome)} · ${state.anno}</h2><button class="cal-btn small" onclick="this.closest('.cal-modal-bg').remove()">Chiudi</button></div>
+      <div class="cal-modal-head"><h2>${esc(nome)} · anno ${state.anno}</h2><button class="cal-btn" onclick="this.closest('.cal-modal-bg').remove()">✕ Chiudi</button></div>
       <div class="kpi-grid">
-        ${kpi('Giorni lavorati', s.giorni)}${kpi('Pranzi / Cene', `${s.pranzi} / ${s.cene}`)}${kpi('Doppi', s.doppi)}
-        ${kpi('Ven-Dom', s.giorni ? `${s.punta} (${Math.round(s.punta / s.giorni * 100)}%)` : '0')}
-        ${kpi('Ferie / Malattia', `${s.ferie} / ${s.malattia}`)}${kpi('Extra', '€ ' + fmtEuro(extraAnno))}
+        ${kpi('Giorni lavorati', s.giorni)}${kpi('Pranzi', s.pranzi)}${kpi('Cene', s.cene)}
+        ${kpi('Ferie (giorni)', s.ferie)}${kpi('Malattia (giorni)', s.malattia)}${kpi('Extra', '€ ' + fmtEuro(s.extra))}
       </div>
-      <div class="cal-card chart"><h3>Giorni lavorati per mese</h3>${ch}</div>
-      <div class="cal-card"><h3>Ultimi turni</h3>${ultimi.length ? `<div class="week-names">${ultimi.map(t => `<span class="week-name">${GIORNI[dow(t.data) - 1].slice(0, 3)} ${fmtShort(t.data)} · ${t.turno}</span>`).join('')}</div>` : '<p class="cal-muted">Nessun turno.</p>'}</div>
-      <div class="cal-card"><h3>Assenze</h3>${ass.length ? ass.map(a => `<div style="font-size:13px;margin:4px 0">${codeHtml(String(a.codice).toUpperCase())} ${fmtLong(a.dal)} → ${fmtLong(a.al)} ${a.note ? '· ' + esc(a.note) : ''}</div>`).join('') : '<p class="cal-muted">Nessuna.</p>'}</div>
+      <div class="chart"><h3>Giorni lavorati mese per mese</h3>${ch}</div>
+      <h3 style="margin-top:16px">Ferie e malattie</h3>
+      ${ass.length ? ass.map(a => `<p class="day-other"><span class="leg-box ${codeClass(String(a.codice).toUpperCase())}">${esc(String(a.codice).toUpperCase())}</span> dal ${fmtLong(a.dal)} al ${fmtLong(a.al)} ${a.note && a.note !== NOTE_IMPORT ? '· ' + esc(a.note) : ''}</p>`).join('') : '<p class="cal-empty">Nessuna.</p>'}
     </div>`;
     document.body.appendChild(bg);
     bindTooltips(bg);
   }
 
   // ---------------------------------------------------------------
-  // Export Excel
+  // Excel e stampa
   // ---------------------------------------------------------------
   function scaricaExcel(nomeFile, foglio, righe) {
-    if (typeof XLSX === 'undefined') return toast('Export Excel non disponibile.', 'error');
+    if (typeof XLSX === 'undefined') return toast('Download Excel non disponibile.', 'error');
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(righe), foglio.slice(0, 31));
     XLSX.writeFile(wb, nomeFile);
   }
 
   function esportaMese() {
-    const m = meseCorrenteVista(), y = state.anno;
-    const nd = daysInMonth(y, m);
-    const date = Array.from({ length: nd }, (_, i) => iso(y, m, i + 1));
-    let persone = personeFiltrate();
-    if (state.soloAttivi) persone = persone.filter(n => state.idx.attivi.has(`${m}|${n}`) || state.idx.extraMap.has(`${m}|${n}`));
-    const righe = [[MESI[m - 1].toUpperCase(), ...date.map(d => Number(d.slice(8))), 'M', 'S', 'MS', 'R', 'B', 'F', 'G.LAV.', 'EXTRA']];
-    for (const n of persone) {
+    const m = state.mese, y = state.anno;
+    const date = dateMese(y, m);
+    const righe = [[MESI[m - 1].toUpperCase(), ...date.map(d => Number(d.slice(8))), 'PRANZI', 'CENE', 'GIORNI LAVORATI', 'RIPOSI', 'FERIE', 'MALATTIA', 'EXTRA']];
+    for (const n of personeMese(m)) {
       const codes = date.map(d => codice(d, n));
       const c = (k) => codes.filter(x => x === k).length;
-      righe.push([n, ...codes, c('M'), c('S'), c('MS'), c('R'), c('B'), c('F'), c('M') + c('S') + c('MS'), state.idx.extraMap.get(`${m}|${n}`) ?? '']);
+      righe.push([n, ...codes, c('M') + c('MS'), c('S') + c('MS'), c('M') + c('S') + c('MS'), c('R'), c('F'), c('B'), state.idx.extraMap.get(`${m}|${n}`) ?? '']);
     }
     scaricaExcel(`Sala ${MESI[m - 1]} ${y}.xlsx`, `${MESI[m - 1]} ${y}`, righe);
   }
 
-  function esportaRiepilogo() {
-    const anno = !state.mese;
-    const righe = [['NOME', ...(anno ? MESI_BREVI : []), 'GIORNI LAV.', 'PRANZI', 'CENE', 'DOPPI', 'VEN-DOM', 'RIPOSI', 'FERIE', 'MALATTIA', 'ALTRO', 'EXTRA']];
-    for (const r of righeRiepilogo()) righe.push([r.nome, ...(anno ? r.mesi : []), r.giorni, r.pranzi, r.cene, r.doppi, r.punta, r.riposi, r.ferie, r.malattia, r.altro, r.extra]);
-    const p = state.mese ? `${MESI[state.mese - 1]} ${state.anno}` : `${state.anno}`;
-    scaricaExcel(`Riepilogo sala ${p}.xlsx`, `Riepilogo ${p}`, righe);
+  function esportaAnno() {
+    const righe = [['NOME', ...MESI_BREVI, 'TOTALE GIORNI', 'PRANZI', 'CENE', 'FERIE', 'MALATTIA', 'EXTRA']];
+    for (const r of righeAnno()) righe.push([r.nome, ...r.mesi, r.giorni, r.pranzi, r.cene, r.ferie, r.malattia, r.extra]);
+    scaricaExcel(`Sala anno ${state.anno}.xlsx`, `Anno ${state.anno}`, righe);
+  }
+
+  // Stampa solo il calendario del mese, su un foglio orizzontale
+  function stampa() {
+    document.body.classList.add('print-mese');
+    const fine = () => { document.body.classList.remove('print-mese'); window.removeEventListener('afterprint', fine); };
+    window.addEventListener('afterprint', fine);
+    window.print();
   }
 
   // ---------------------------------------------------------------
-  // Azioni (chiamate dall'HTML)
+  // Navigazione
   // ---------------------------------------------------------------
+  function vaiAMese(y, m) {
+    state.mese = m;
+    if (y !== state.annoCaricato) { state.anno = y; return caricaAnno(); }
+    render();
+  }
+
   return {
-    init, logout, apriPersona, salvaExtra, aggiungiAssenza, eliminaAssenza, esportaMese, esportaRiepilogo,
-    setAnno(v) { state.anno = Number(v); state.settimana = null; caricaAnno(); },
-    setMese(v) { state.mese = Number(v); render(); },
-    setSoloAttivi(v) { state.soloAttivi = v === '1'; render(); },
-    setVista(v) { state.vista = v; render(); },
-    togglePersona(n) { state.sel.has(n) ? state.sel.delete(n) : state.sel.add(n); render(); },
-    tuttePersone() { state.sel.clear(); render(); },
-    spostaMese(d) { state.mese = Math.min(12, Math.max(1, meseCorrenteVista() + d)); render(); },
-    spostaSettimana(d) {
-      const nuova = addDays(state.settimana, d);
-      if (Number(nuova.slice(0, 4)) !== state.anno && Number(addDays(nuova, 6).slice(0, 4)) !== state.anno) {
-        state.anno = Number(nuova.slice(0, 4)); state.settimana = nuova;
-        if (!state.anni.includes(state.anno)) state.anni.push(state.anno), state.anni.sort();
-        caricaAnno(); return;
-      }
-      state.settimana = nuova; render();
+    init, logout, apriPersona, salvaExtra, aggiungiAssenza, eliminaAssenza, esportaMese, esportaAnno, stampa,
+    spostaMese(d) {
+      let y = state.anno, m = state.mese + d;
+      if (m < 1) { m = 12; y--; } else if (m > 12) { m = 1; y++; }
+      vaiAMese(y, m);
     },
-    vaiSettimana(v) { if (!v) return; state.settimana = monday(v); if (Number(v.slice(0, 4)) !== state.anno) { state.anno = Number(v.slice(0, 4)); caricaAnno(); } else render(); },
-    ordina(k) { state.sortRiep = { key: k, dir: state.sortRiep.key === k ? -state.sortRiep.dir : (k === 'nome' ? 1 : -1) }; render(); },
-    async aggiorna() { await sincronizza(false); await caricaAnni(); await caricaAnno(); }
+    vaiOggi() { const o = oggiISO(); state.giorno = o; vaiAMese(Number(o.slice(0, 4)), Number(o.slice(5, 7))); },
+    setPersona(v) { state.persona = v; render(); },
+    scegliGiorno(d) {
+      state.giorno = d; render();
+      document.getElementById('sez-giorno')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+    async spostaGiorno(n) {
+      const d = addDays(state.giorno, n);
+      state.giorno = d;
+      const y = Number(d.slice(0, 4)), m = Number(d.slice(5, 7));
+      if (y !== state.anno || m !== state.mese) await vaiAMese(y, m); else render();
+      document.getElementById('sez-giorno')?.scrollIntoView({ block: 'start' });
+    },
+    ordina(k) {
+      state.sortAnno = { key: k, dir: state.sortAnno.key === k ? -state.sortAnno.dir : (k === 'nome' ? 1 : -1) };
+      render();
+      document.getElementById('sez-anno')?.scrollIntoView({ block: 'start' });
+    },
+    async aggiorna() { state.setupError = null; await sincronizza(false); await caricaAnno(); }
   };
 })();
