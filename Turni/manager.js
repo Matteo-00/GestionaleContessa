@@ -236,7 +236,7 @@ async function cambiaStato(nuovoStato) {
   await StoricoSala.salvaSessioneSilenziosa(updated);
 
   // Poi aggiorniamo realmente Excel
-  await compilaFileOneDriveAllaPubblicazione(updated);
+  await compilaFileOneDriveAllaPubblicazione(updated, settimanaSalaInCorso(updated).indice);
 
   // Solo dopo facciamo la pulizia delle vecchie settimane
   await DB.eliminaSettimaneVecchie();
@@ -252,34 +252,39 @@ async function cambiaStato(nuovoStato) {
 // Reinvia i turni della settimana pubblicata al file Excel su OneDrive,
 // senza cambiare lo stato della settimana. Utile se l'invio automatico
 // alla pubblicazione è fallito.
+// Per le sessioni di più settimane: elenco delle settimane ("14/12 – 20/12")
+// e indice di quella da mettere sul foglio SALA = l'ultima già iniziata
+// (prima che la sessione inizi, la prima).
+function settimanaSalaInCorso(sett) {
+  const giorni = DateUtils.getGiorniSessione(sett.settimana, sett.data_fine || sett.settimana);
+  const indici = [...new Set(giorni.map(g => Math.floor((g - 1) / 7)))];
+  const oggi = DateUtils.oggi();
+  let indice = 0;
+  const settimane = indici.map((w, i) => {
+    const gs = giorni.filter(g => Math.floor((g - 1) / 7) === w);
+    const primoGiorno = DateUtils._toLocalDateStr(DateUtils.getDataGiorno(sett.settimana, gs[0]));
+    if (primoGiorno <= oggi) indice = i;
+    return `${DateUtils.dataBreve(sett.settimana, gs[0])} – ${DateUtils.dataBreve(sett.settimana, gs[gs.length - 1])}`;
+  });
+  return { settimane, indice };
+}
+
 async function reinviaTurniExcel() {
   const ruolo = AppState.profile?.ruolo;
   if (ruolo !== 'super_admin' && ruolo !== 'manager_turni') {
     showToast('Solo gli amministratori possono reinviare i turni su Excel.', 'error');
     return;
   }
-  // Sessione di più settimane: il foglio SALA ne contiene una sola, si sceglie quale
-  const sett = AppState.settimana;
-  const giorni = DateUtils.getGiorniSessione(sett.settimana, sett.data_fine || sett.settimana);
-  const settimane = [...new Set(giorni.map(g => Math.floor((g - 1) / 7)))].map(w => {
-    const gs = giorni.filter(g => Math.floor((g - 1) / 7) === w);
-    return `${DateUtils.dataBreve(sett.settimana, gs[0])} – ${DateUtils.dataBreve(sett.settimana, gs[gs.length - 1])}`;
-  });
-  let settimanaSala = 0;
-  if (settimane.length > 1) {
-    const scelta = prompt(
-      'Il foglio SALA contiene una sola settimana. Quale vuoi mostrare?\n\n' +
-      settimane.map((s, i) => `${i + 1} = ${s}`).join('\n') +
-      '\n\n(Il file TURNI FERIE viene aggiornato comunque con tutti i giorni.)',
-      '1'
+  // Sessione di più settimane: il foglio SALA ne contiene una sola.
+  // Ci va la settimana in corso: se è già iniziata la successiva, si avvisa.
+  const { settimane, indice: settimanaSala } = settimanaSalaInCorso(AppState.settimana);
+  if (settimanaSala > 0) {
+    const ok = confirm(
+      `È già iniziata la settimana ${settimanaSala + 1} (${settimane[settimanaSala]}).\n\n` +
+      `Sul foglio SALA la settimana ${settimanaSala} (${settimane[settimanaSala - 1]}) ` +
+      `verrà sostituita con la settimana ${settimanaSala + 1}.\n\nVuoi continuare?`
     );
-    if (scelta === null) return;
-    const n = parseInt(scelta, 10);
-    if (!(n >= 1 && n <= settimane.length)) {
-      showToast('Scelta non valida.', 'error');
-      return;
-    }
-    settimanaSala = n - 1;
+    if (!ok) return;
   } else if (!confirm('Reinviare i turni di questa settimana sul file Excel?')) return;
 
   const btn = document.getElementById('btn-reinvia-excel');
