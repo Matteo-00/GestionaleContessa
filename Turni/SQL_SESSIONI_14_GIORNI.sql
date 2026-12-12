@@ -1,8 +1,9 @@
 -- =====================================================================
 -- SESSIONI FINO A 14 GIORNI + ELIMINAZIONE SESSIONI
 -- =====================================================================
--- Da eseguire UNA VOLTA in Supabase: Dashboard -> SQL Editor -> New query
--- -> incolla tutto -> Run. Si può rieseguire senza problemi (non cancella dati).
+-- GIÀ APPLICATO al database il 12/12/2026 (migrazione
+-- turni_sessioni_14_giorni_e_delete_policy). Tenuto come documentazione:
+-- si può rieseguire senza problemi (non cancella dati).
 --
 -- 1. Permette a manager_turni e super_admin di ELIMINARE davvero le sessioni
 --    (tabella settimane e dati collegati). Prima, se la policy mancava,
@@ -16,21 +17,7 @@
 --    e sostituito con "giorno tra 1 e 21".
 -- =====================================================================
 
--- Chi è amministratore dei turni (stessa funzione di SQL_CALENDARIO_SALA.sql)
-create or replace function public.is_turni_admin()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.profiles
-    where id = auth.uid()
-      and ruolo in ('manager_turni', 'super_admin')
-      and coalesce(attivo, true)
-  );
-$$;
+-- Usa la funzione public.is_turni_admin() (definita in SQL_CALENDARIO_SALA.sql)
 
 -- ---------------------------------------------------------------------
 -- 1. Policy di eliminazione per gli amministratori dei turni
@@ -55,11 +42,6 @@ create policy "admin turni elimina config" on public.turni_configurazione
 drop policy if exists "admin turni elimina scambi" on public.richieste_scambio;
 create policy "admin turni elimina scambi" on public.richieste_scambio
   for delete using (public.is_turni_admin());
-
--- Serve per "sostituire" una sessione già esistente con la stessa data
-drop policy if exists "admin turni modifica settimane" on public.settimane;
-create policy "admin turni modifica settimane" on public.settimane
-  for update using (public.is_turni_admin()) with check (public.is_turni_admin());
 
 -- ---------------------------------------------------------------------
 -- 2. Rimuove eventuali controlli "giorno 1..7" e mette "giorno 1..21"
