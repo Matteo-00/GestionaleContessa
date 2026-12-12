@@ -440,6 +440,18 @@ async function confermaCreaSessione() {
   }
 
   try {
+    // Due sessioni non possono avere giorni in comune (la sessione con la
+    // stessa data di inizio è gestita sotto: si può sostituire)
+    const sovrapposte = (await DB.getSessioniTra(inizio, fine)).filter(x => x.settimana !== inizio);
+    if (sovrapposte.length) {
+      const x = sovrapposte[0];
+      errEl.textContent =
+        `Queste date si sovrappongono alla sessione ${DateUtils.rangeSettimana(x.settimana, x.data_fine)}. ` +
+        'Scegli giorni che non siano già in un\'altra sessione.';
+      errEl.classList.add('visible');
+      return;
+    }
+
     const precedenteRaw = AppState.settimana; // settimana che stavamo visualizzando prima di crearne una nuova
     let nuova;
     try {

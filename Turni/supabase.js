@@ -205,6 +205,29 @@ const DB = {
     return data || [];
   },
 
+  // Tutte le sessioni (qualsiasi stato) che hanno almeno un giorno tra dal e al
+  async getSessioniTra(dal, al) {
+    const { data, error } = await sb
+      .from('settimane')
+      .select('*')
+      .lte('settimana', al)
+      .gte('data_fine', dal);
+    if (error) dbError(error, 'Errore controllo date sessione');
+    return data || [];
+  },
+
+  // Sessioni pubblicate che hanno almeno un giorno tra dal e al (YYYY-MM-DD)
+  async getSessioniPubblicateTra(dal, al) {
+    const { data, error } = await sb
+      .from('settimane')
+      .select('*')
+      .eq('stato', 'pubblicata')
+      .lte('settimana', al)
+      .gte('data_fine', dal);
+    if (error) dbError(error, 'Errore sessioni della settimana');
+    return data || [];
+  },
+
   // Restituisce le ultime N settimane (per data inizio decrescente), utile per
   // tenere visibile la settimana corrente insieme a quella successiva appena creata.
   async getUltimeSettimane(n = 2) {

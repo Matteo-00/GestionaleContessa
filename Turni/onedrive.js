@@ -20,6 +20,40 @@ const ONEDRIVE_FUNCTION_URL =
  * 2. aggiornare direttamente il foglio SALA tramite Microsoft Graph
  * 3. lasciare invariati gli altri fogli
  */
+// Turni da mandare a Excel per una sessione, con il "giorno" contato dal
+// lunedì della settimana in cui inizia la sessione (1..21).
+//
+// Excel riceve sempre settimane INTERE (lunedì-domenica). Se una settimana è
+// divisa tra due sessioni (es. A = mar 15 → mar 22, B = mer 23 → dom 27),
+// mandando solo i turni di B i giorni di A (lun 21, mar 22) verrebbero
+// riscritti come riposo. Per questo si aggiungono anche i turni delle ALTRE
+// sessioni già pubblicate che cadono nelle stesse settimane.
+async function turniSettimaneCompleteExcel(settimana) {
+  const inizio = settimana.settimana;
+  const fine = settimana.data_fine || settimana.settimana;
+  const lunedi = DateUtils.getLunediDiData(inizio);
+  const domenicaFinale = DateUtils.addGiorni(DateUtils.getLunediDiData(fine), 6);
+  const giornoDa = (dataISO) =>
+    Math.round((new Date(dataISO + 'T00:00:00') - new Date(lunedi + 'T00:00:00')) / 86400000) + 1;
+
+  const turni = await DB.getTurni(inizio);
+  const altre = await DB.getSessioniPubblicateTra(lunedi, domenicaFinale);
+
+  for (const altra of altre) {
+    if (altra.settimana === inizio) continue;
+    const turniAltra = await DB.getTurni(altra.settimana);
+    for (const t of turniAltra) {
+      const data = DateUtils._toLocalDateStr(DateUtils.getDataGiorno(altra.settimana, Number(t.giorno)));
+      // Fuori dalle settimane interessate, o giorno coperto da questa sessione
+      // (in quel caso valgono i turni di questa sessione)
+      if (data < lunedi || data > domenicaFinale) continue;
+      if (data >= inizio && data <= fine) continue;
+      turni.push({ ...t, giorno: giornoDa(data) });
+    }
+  }
+  return turni;
+}
+
 // settimanaSala: per le sessioni di più settimane, quale settimana deve
 // restare sul foglio SALA (0 = la prima, 1 = la seconda, ...). Il foglio SALA
 // contiene una sola settimana e ogni invio lo sovrascrive, quindi quella
@@ -47,7 +81,7 @@ async function compilaFileOneDriveAllaPubblicazione(settimana, settimanaSala = 0
     // -------------------------------------------------
 
     const turni =
-      await DB.getTurni(settimana.settimana);
+      await turniSettimaneCompleteExcel(settimana);
 
     console.log(
       '[OneDrive] Turni recuperati:',
