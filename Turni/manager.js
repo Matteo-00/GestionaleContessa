@@ -258,13 +258,35 @@ async function reinviaTurniExcel() {
     showToast('Solo gli amministratori possono reinviare i turni su Excel.', 'error');
     return;
   }
-  if (!confirm('Reinviare i turni di questa settimana sul file Excel?')) return;
+  // Sessione di più settimane: il foglio SALA ne contiene una sola, si sceglie quale
+  const sett = AppState.settimana;
+  const giorni = DateUtils.getGiorniSessione(sett.settimana, sett.data_fine || sett.settimana);
+  const settimane = [...new Set(giorni.map(g => Math.floor((g - 1) / 7)))].map(w => {
+    const gs = giorni.filter(g => Math.floor((g - 1) / 7) === w);
+    return `${DateUtils.dataBreve(sett.settimana, gs[0])} – ${DateUtils.dataBreve(sett.settimana, gs[gs.length - 1])}`;
+  });
+  let settimanaSala = 0;
+  if (settimane.length > 1) {
+    const scelta = prompt(
+      'Il foglio SALA contiene una sola settimana. Quale vuoi mostrare?\n\n' +
+      settimane.map((s, i) => `${i + 1} = ${s}`).join('\n') +
+      '\n\n(Il file TURNI FERIE viene aggiornato comunque con tutti i giorni.)',
+      '1'
+    );
+    if (scelta === null) return;
+    const n = parseInt(scelta, 10);
+    if (!(n >= 1 && n <= settimane.length)) {
+      showToast('Scelta non valida.', 'error');
+      return;
+    }
+    settimanaSala = n - 1;
+  } else if (!confirm('Reinviare i turni di questa settimana sul file Excel?')) return;
 
   const btn = document.getElementById('btn-reinvia-excel');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Invio in corso...'; }
   try {
     await StoricoSala.salvaSessioneSilenziosa(AppState.settimana);
-    await compilaFileOneDriveAllaPubblicazione(AppState.settimana);
+    await compilaFileOneDriveAllaPubblicazione(AppState.settimana, settimanaSala);
   } catch (err) {
     // Il messaggio di errore è già mostrato da compilaFileOneDriveAllaPubblicazione
   } finally {

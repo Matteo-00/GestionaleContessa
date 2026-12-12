@@ -20,7 +20,11 @@ const ONEDRIVE_FUNCTION_URL =
  * 2. aggiornare direttamente il foglio SALA tramite Microsoft Graph
  * 3. lasciare invariati gli altri fogli
  */
-async function compilaFileOneDriveAllaPubblicazione(settimana) {
+// settimanaSala: per le sessioni di più settimane, quale settimana deve
+// restare sul foglio SALA (0 = la prima, 1 = la seconda, ...). Il foglio SALA
+// contiene una sola settimana e ogni invio lo sovrascrive, quindi quella
+// scelta viene inviata per ULTIMA. Il file TURNI FERIE riceve tutte le settimane.
+async function compilaFileOneDriveAllaPubblicazione(settimana, settimanaSala = 0) {
 
   try {
 
@@ -366,6 +370,13 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
         giorniSessione.map(g => Math.floor((g - 1) / 7))
       )
     ];
+
+    // La settimana da lasciare sul foglio SALA va inviata per ultima
+    const wSala =
+      indiciSettimane[Math.min(settimanaSala, indiciSettimane.length - 1)];
+    indiciSettimane.sort((a, b) =>
+      (a === wSala) - (b === wSala) || a - b
+    );
 
     let result = {};
 
