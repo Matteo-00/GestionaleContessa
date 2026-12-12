@@ -1,5 +1,5 @@
 -- =====================================================================
--- SESSIONI FINO A 15 GIORNI + ELIMINAZIONE SESSIONI
+-- SESSIONI FINO A 14 GIORNI + ELIMINAZIONE SESSIONI
 -- =====================================================================
 -- Da eseguire UNA VOLTA in Supabase: Dashboard -> SQL Editor -> New query
 -- -> incolla tutto -> Run. Si può rieseguire senza problemi (non cancella dati).
@@ -10,7 +10,7 @@
 --    nel database e ricrearla con la stessa data dava
 --    "duplicate key value violates unique constraint settimane_pkey".
 --
--- 2. Le sessioni possono durare fino a 15 giorni: il numero "giorno" ora
+-- 2. Le sessioni possono durare fino a 14 giorni: il numero "giorno" ora
 --    può andare oltre 7 (8 = lunedì della settimana dopo, ecc.).
 --    Se sulle tabelle c'era un controllo "giorno tra 1 e 7", viene rimosso
 --    e sostituito con "giorno tra 1 e 21".

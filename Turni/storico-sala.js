@@ -65,7 +65,6 @@ const StoricoSala = (() => {
     const elencoDate = Object.values(date);
     if (!elencoDate.length) return { righe: 0 };
 
-    const lunedi = DateUtils.getLunediDiData(settimana.settimana);
     const turni = await DB.getTurni(settimana.settimana);
 
     const righe = [];
@@ -79,7 +78,7 @@ const StoricoSala = (() => {
       const k = `${date[giorno]}|${turno}|${nome}`;
       if (visti.has(k)) continue;
       visti.add(k);
-      righe.push({ data: date[giorno], turno, nome, user_id: t.user_id || null, settimana: lunedi });
+      righe.push({ data: date[giorno], turno, nome, user_id: t.user_id || null, settimana: DateUtils.getLunediDiData(date[giorno]) });
     }
 
     const { error: delErr } = await sb.from('storico_turni_sala').delete().in('data', elencoDate);

@@ -231,7 +231,7 @@ const DB = {
     if (!data || !data.length) {
       throw new Error(
         'La sessione non è stata eliminata: permessi insufficienti sulla tabella "settimane". ' +
-        'Esegui su Supabase lo script Turni/SQL_SESSIONI_15_GIORNI.sql.'
+        'Esegui su Supabase lo script Turni/SQL_SESSIONI_14_GIORNI.sql.'
       );
     }
   },
@@ -588,7 +588,7 @@ const DateUtils = {
   },
 
   // Numero massimo di giorni di una sessione di lavoro
-  MAX_GIORNI_SESSIONE: 15,
+  MAX_GIORNI_SESSIONE: 14,
 
   // NUMERAZIONE GIORNI
   // Il "giorno" salvato nel database è contato dal lunedì della settimana in cui

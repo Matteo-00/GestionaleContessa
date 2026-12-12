@@ -348,7 +348,7 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
     //
     // La funzione Excel vuole sempre UNA settimana da LUNEDÌ a DOMENICA,
     // con i giorni numerati 1 = lunedì ... 7 = domenica.
-    // Le sessioni dell'app possono durare fino a 15 giorni (fino a 3
+    // Le sessioni dell'app possono durare fino a 14 giorni (fino a 3
     // settimane di calendario): i turni vengono quindi divisi per
     // settimana e inviati con una chiamata per ogni settimana.
     //
