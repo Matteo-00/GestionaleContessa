@@ -1486,6 +1486,26 @@ input::placeholder { color: var(--text-muted); }
 /* ========================================
    SESSION PREVIEW BOX
    ======================================== */
+.sess-info-box {
+  margin-top: 8px;
+  background: var(--bg-secondary, #F5F1EA);
+  border: 1px solid var(--border, #E0D8CA);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text, #333);
+}
+.sess-regole {
+  font-size: 13px;
+  border: 1px solid var(--border, #E0D8CA);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+.sess-regole summary { cursor: pointer; font-weight: 600; }
+.sess-regole ul { margin: 8px 0 2px; padding-left: 18px; line-height: 1.5; }
+.sess-regole li { margin-bottom: 4px; }
+
 .sess-preview-box {
   background: var(--success-bg);
   border: 1px solid var(--success-border);

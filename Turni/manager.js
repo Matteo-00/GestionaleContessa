@@ -185,7 +185,7 @@ function renderStatoActions(settimana) {
     // Visibile a tutti gli admin (manager_turni e super_admin)
     html += `
       <button class="btn btn-secondary btn-full" id="btn-reinvia-excel" onclick="reinviaTurniExcel()">📊 Reinvia Turni su Excel</button>
-      <p style="font-size:12px;color:var(--text-muted);text-align:center">Riscrive i turni di questa settimana nel file Excel SALA su OneDrive Se l'invio automatico è fallito o c'è stato un problema, puoi premere qui e riprovare quante volte vuoi.</p>
+      <p style="font-size:12px;color:var(--text-muted);text-align:center">Riscrive i turni di questa settimana nel file Excel SALA su OneDrive. Se l'invio automatico è fallito o c'è stato un problema, puoi premere qui e riprovare quante volte vuoi.${settimanaSalaInCorso(settimana).settimane.length > 1 ? '<br><b>Sessione di più settimane:</b> il foglio SALA mostra una settimana alla volta. Quando inizia la settimana successiva, premi qui per metterla sul foglio SALA (ti verrà chiesta conferma).' : ''}</p>
     `;
   }
 
@@ -365,6 +365,18 @@ function openCreaSessioneModal() {
               <input type="date" id="sessFine" value="${domani}" min="${domani}" required>
             </div>
           </div>
+          <details class="sess-regole">
+            <summary>ℹ️ Come funzionano le sessioni</summary>
+            <ul>
+              <li>Una sessione può durare <b>da 1 a ${DateUtils.MAX_GIORNI_SESSIONE} giorni</b>.</li>
+              <li><b>Due sessioni non possono avere giorni in comune.</b> Se una sessione finisce martedì,
+                la successiva deve iniziare da mercoledì.</li>
+              <li>Conviene far iniziare le sessioni <b>di lunedì</b>: Excel lavora a settimane intere (lunedì–domenica).</li>
+              <li>Con una sessione di 2 settimane il foglio Excel SALA mostra una settimana alla volta:
+                prima la prima; quando inizia la seconda si aggiorna con "📊 Reinvia Turni su Excel".</li>
+              <li>Il file TURNI FERIE e il Calendario Sala ricevono sempre tutti i giorni.</li>
+            </ul>
+          </details>
           <div id="sessPreview"></div>
           <div class="form-error" id="sessError"></div>
         </div>
@@ -384,12 +396,32 @@ function openCreaSessioneModal() {
   aggiornaPreviewSessione();
 }
 
-function aggiornaPreviewSessione() {
+// Messaggio chiaro quando le date scelte toccano un'altra sessione:
+// indica da che giorno può partire (o entro quale finire) la nuova sessione.
+function messaggioSovrapposizione(x, inizio) {
+  const range = DateUtils.rangeSettimana(x.settimana, x.data_fine);
+  const nome = (d) => DateUtils.nomeGiorno(DateUtils.getGiorniSessione(d, d)[0]).toLowerCase();
+  if (x.settimana < inizio) {
+    const primoLibero = DateUtils.addGiorni(x.data_fine, 1);
+    return `Queste date si sovrappongono alla sessione ${range}, che finisce ${nome(x.data_fine)} ` +
+      `${DateUtils.formatData(x.data_fine)}. Due sessioni non possono avere giorni in comune: ` +
+      `la nuova deve iniziare da ${nome(primoLibero)} ${DateUtils.formatData(primoLibero)}.`;
+  }
+  const ultimoLibero = DateUtils.addGiorni(x.settimana, -1);
+  return `Queste date si sovrappongono alla sessione ${range}, che inizia ${nome(x.settimana)} ` +
+    `${DateUtils.formatData(x.settimana)}. Due sessioni non possono avere giorni in comune: ` +
+    `la nuova deve finire entro ${nome(ultimoLibero)} ${DateUtils.formatData(ultimoLibero)}.`;
+}
+
+let _previewSessioneSeq = 0;
+
+async function aggiornaPreviewSessione() {
   const inizio  = document.getElementById('sessInizio')?.value;
   const fine    = document.getElementById('sessFine')?.value;
   const preview = document.getElementById('sessPreview');
   const errEl   = document.getElementById('sessError');
   if (!preview || !inizio || !fine) return;
+  const seq = ++_previewSessioneSeq;
 
   if (fine < inizio) {
     errEl.textContent = 'La data fine deve essere uguale o successiva all\'inizio.';
@@ -403,19 +435,46 @@ function aggiornaPreviewSessione() {
   if (giorni.length > DateUtils.MAX_GIORNI_SESSIONE) {
     errEl.textContent = `La sessione non può superare ${DateUtils.MAX_GIORNI_SESSIONE} giorni.`;
     errEl.classList.add('visible');
+    preview.innerHTML = '';
     return;
   }
 
   const nomi = giorni.length > 7
     ? `dal ${DateUtils.nomeGiorno(giorni[0])} ${DateUtils.formatData(inizio)} al ${DateUtils.nomeGiorno(giorni[giorni.length - 1])} ${DateUtils.formatData(fine)}`
     : giorni.map(g => DateUtils.nomeGiorno(g)).join(', ');
+
+  // Avvisi solo per i casi particolari
+  const avvisi = [];
+  if (giorni.length > 7) {
+    avvisi.push(`<b>Sessione di più settimane.</b> Il file TURNI FERIE riceve tutti i giorni.
+      Il foglio SALA contiene una sola settimana: alla pubblicazione ci va la prima;
+      quando inizia la seconda premi "📊 Reinvia Turni su Excel" per metterla al suo posto.`);
+  }
+  if (DateUtils.giornoSettimana(giorni[0]) !== 1) {
+    avvisi.push(`<b>La sessione non inizia di lunedì.</b> Excel lavora a settimane intere (lunedì–domenica):
+      i giorni della settimana che non sono in nessuna sessione pubblicata vengono segnati "R" (riposo)
+      nel file TURNI FERIE, mentre i codici scritti a mano (F, B…) restano.
+      I giorni delle altre sessioni già pubblicate restano invariati.`);
+  }
+
   preview.innerHTML = `
     <div class="sess-preview-box">
       <span style="font-size:13px;font-weight:600">
         📅 ${giorni.length} giorno${giorni.length !== 1 ? 'i' : ''}: ${nomi}
       </span>
     </div>
+    ${avvisi.map(t => `<div class="sess-info-box">ℹ️ ${t}</div>`).join('')}
   `;
+
+  // Controllo in tempo reale: giorni già presenti in un'altra sessione
+  try {
+    const sovrapposte = (await DB.getSessioniTra(inizio, fine)).filter(x => x.settimana !== inizio);
+    if (seq !== _previewSessioneSeq) return; // nel frattempo le date sono cambiate
+    if (sovrapposte.length) {
+      errEl.textContent = messaggioSovrapposizione(sovrapposte[0], inizio);
+      errEl.classList.add('visible');
+    }
+  } catch (e) { /* il controllo viene rifatto alla conferma */ }
 }
 
 async function confermaCreaSessione() {
@@ -444,10 +503,7 @@ async function confermaCreaSessione() {
     // stessa data di inizio è gestita sotto: si può sostituire)
     const sovrapposte = (await DB.getSessioniTra(inizio, fine)).filter(x => x.settimana !== inizio);
     if (sovrapposte.length) {
-      const x = sovrapposte[0];
-      errEl.textContent =
-        `Queste date si sovrappongono alla sessione ${DateUtils.rangeSettimana(x.settimana, x.data_fine)}. ` +
-        'Scegli giorni che non siano già in un\'altra sessione.';
+      errEl.textContent = messaggioSovrapposizione(sovrapposte[0], inizio);
       errEl.classList.add('visible');
       return;
     }
