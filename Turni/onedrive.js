@@ -172,7 +172,7 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
 
         return (
           giorno >= 1 &&
-          giorno <= 7 &&
+          giorno <= 21 &&
           (
             t.turno === 'mattina' ||
             t.turno === 'sera'
@@ -342,67 +342,81 @@ async function compilaFileOneDriveAllaPubblicazione(settimana) {
     );
 
 
-    const lunediSettimana =
-      DateUtils.getLunediDiData(settimana.settimana);
-    const domenicaSettimana =
-      DateUtils.addGiorni(lunediSettimana, 6);
-
     // -------------------------------------------------
     // 6. Chiamata alla Edge Function Supabase
     // -------------------------------------------------
+    //
+    // La funzione Excel vuole sempre UNA settimana da LUNEDÌ a DOMENICA,
+    // con i giorni numerati 1 = lunedì ... 7 = domenica.
+    // Le sessioni dell'app possono durare fino a 15 giorni (fino a 3
+    // settimane di calendario): i turni vengono quindi divisi per
+    // settimana e inviati con una chiamata per ogni settimana.
+    //
+    const lunediSessione =
+      DateUtils.getLunediDiData(settimana.settimana);
 
-    const response =
-      await fetch(
-        `${ONEDRIVE_FUNCTION_URL}?action=pubblica-turni`,
-        {
-          method: 'POST',
-
-          headers: {
-            'Content-Type':
-              'application/json'
-          },
-
-          body: JSON.stringify({
-
-  // La funzione Excel vuole sempre una settimana da LUNEDÌ a DOMENICA.
-  // Le sessioni dell'app possono iniziare un giorno qualsiasi (es. martedì):
-  // mandiamo il lunedì e la domenica della settimana della sessione.
-  // I numeri giorno (1 = lunedì ... 7 = domenica) sono già calcolati
-  // dall'app rispetto a quel lunedì.
-  settimana:
-    lunediSettimana,
-
-  data_fine:
-    domenicaSettimana,
-
-  // Turni da scrivere
-  turni:
-    turniExcel
-
-})
-        }
+    const giorniSessione =
+      DateUtils.getGiorniSessione(
+        settimana.settimana,
+        settimana.data_fine || settimana.settimana
       );
 
+    const indiciSettimane = [
+      ...new Set(
+        giorniSessione.map(g => Math.floor((g - 1) / 7))
+      )
+    ];
 
-    // -------------------------------------------------
-    // 7. Leggiamo la risposta
-    // -------------------------------------------------
+    let result = {};
 
-    const result =
-      await response
-        .json()
-        .catch(() => ({}));
+    for (const w of indiciSettimane) {
 
+      const lunediSettimana =
+        DateUtils.addGiorni(lunediSessione, w * 7);
+      const domenicaSettimana =
+        DateUtils.addGiorni(lunediSettimana, 6);
 
-    if (!response.ok) {
+      const turniSettimana = turniExcel
+        .filter(t => Math.floor((t.giorno - 1) / 7) === w)
+        .map(t => ({ ...t, giorno: t.giorno - w * 7 }));
 
-      throw new Error(
-        result?.error ||
-        result?.message ||
-        `Errore OneDrive (${response.status})`
-      );
+      const response =
+        await fetch(
+          `${ONEDRIVE_FUNCTION_URL}?action=pubblica-turni`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type':
+                'application/json'
+            },
+            body: JSON.stringify({
+              settimana:
+                lunediSettimana,
+              data_fine:
+                domenicaSettimana,
+              // Turni da scrivere (giorno 1..7 rispetto a questo lunedì)
+              turni:
+                turniSettimana
+            })
+          }
+        );
+
+      // -------------------------------------------------
+      // 7. Leggiamo la risposta
+      // -------------------------------------------------
+      result =
+        await response
+          .json()
+          .catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          result?.error ||
+          result?.message ||
+          `Errore OneDrive (${response.status})`
+        );
+      }
     }
-
 
     // -------------------------------------------------
     // 8. Successo

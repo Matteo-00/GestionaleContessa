@@ -54,7 +54,7 @@ async function renderCameriereAperta() {
       const sera    = dispMap[`${g}-sera`] === true;
       return `
         <div class="disp-row">
-          <span class="disp-row-day">${DateUtils.GIORNI[g]}</span>
+          <span class="disp-row-day">${DateUtils.nomeGiorno(g)} <small style="color:var(--text-muted);font-weight:400">${DateUtils.dataBreve(settimana.settimana, g)}</small></span>
           <div class="disp-cell">
             <input type="checkbox" class="checkbox-turno" data-giorno="${g}" data-turno="mattina" ${mattina ? 'checked' : ''}>
           </div>
@@ -272,7 +272,7 @@ function buildMieiTurniContent(turni, settimanaKey) {
     return `
       <div class="turno-card">
         <div class="turno-card-header">
-          <h4>${DateUtils.GIORNI[giorno]} <span style="color:var(--text-muted);font-weight:400">${data}</span></h4>
+          <h4>${DateUtils.nomeGiorno(giorno)} <span style="color:var(--text-muted);font-weight:400">${data}</span></h4>
           <span class="turno-chip ${chipCls}">${emoji} ${t === 'mattina' ? 'Mattina' : 'Sera'}</span>
         </div>
         <div class="turno-members">${membersHtml}</div>
@@ -329,7 +329,7 @@ function buildTuttiTurniContent(turni, settimanaKey) {
     return `
       <div class="tutti-giorno-card">
         <div class="tutti-giorno-header">
-          <span class="tutti-giorno-label">${DateUtils.GIORNI[g]}</span>
+          <span class="tutti-giorno-label">${DateUtils.nomeGiorno(g)}</span>
           <span class="tutti-giorno-data">${data}</span>
         </div>
         ${renderTurnoSlot('mattina', '☀️', 'chip-mattina')}
@@ -350,7 +350,7 @@ function renderMieiTurniConScambio(turni, settimana) {
   }
 
   const cards = gruppiTurniPerGiornoTurno(turni, settimana).map(({ giorno, turno: t, members }) => {
-    const nomeGiorno = DateUtils.GIORNI[giorno];
+    const nomeGiorno = DateUtils.nomeGiorno(giorno);
     const chipClass  = t === 'mattina' ? 'chip-mattina' : 'chip-sera';
     const emoji      = t === 'mattina' ? '☀️' : '🌙';
     const data       = DateUtils.getDataGiorno(settimana, giorno);
@@ -464,7 +464,7 @@ function gruppiTurniPerGiornoTurno(turni, settimana) {
 
 // Render singola card turno
 function renderTurnoCard(giorno, turno, members, settimana) {
-  const nomeGiorno = DateUtils.GIORNI[giorno];
+  const nomeGiorno = DateUtils.nomeGiorno(giorno);
   const chipClass = turno === 'mattina' ? 'chip-mattina' : 'chip-sera';
   const emoji = turno === 'mattina' ? '☀️' : '🌙';
   const data = DateUtils.getDataGiorno(settimana, giorno);

@@ -101,7 +101,7 @@ async function renderManagerDashboard(tabBar) {
       const bloccata = settimana.stato === 'in_revisione' && AppState.profile?.ruolo !== 'super_admin';
       return `
         <div class="manager-card ${bloccata ? 'manager-card-locked' : ''}" onclick="openTurnoModal(${g}, '${turno}')">
-          <div class="manager-card-day">${DateUtils.GIORNI[g]}</div>
+          <div class="manager-card-day">${DateUtils.nomeGiorno(g)} <small style="color:var(--text-muted);font-weight:400">${DateUtils.dataBreve(settimana.settimana, g)}</small></div>
           <div class="manager-card-turno">${emoji} ${turno === 'mattina' ? 'Mattina' : 'Sera'}</div>
           <div class="manager-card-stats">
             <div class="stat-line"><span>Disponibili</span><strong>${disponibili}</strong></div>
@@ -373,13 +373,15 @@ function aggiornaPreviewSessione() {
   errEl.classList.remove('visible');
 
   const giorni = DateUtils.getGiorniSessione(inizio, fine);
-  if (giorni.length > 7) {
-    errEl.textContent = 'La sessione non può superare 7 giorni.';
+  if (giorni.length > DateUtils.MAX_GIORNI_SESSIONE) {
+    errEl.textContent = `La sessione non può superare ${DateUtils.MAX_GIORNI_SESSIONE} giorni.`;
     errEl.classList.add('visible');
     return;
   }
 
-  const nomi = giorni.map(g => DateUtils.GIORNI[g]).join(', ');
+  const nomi = giorni.length > 7
+    ? `dal ${DateUtils.nomeGiorno(giorni[0])} ${DateUtils.formatData(inizio)} al ${DateUtils.nomeGiorno(giorni[giorni.length - 1])} ${DateUtils.formatData(fine)}`
+    : giorni.map(g => DateUtils.nomeGiorno(g)).join(', ');
   preview.innerHTML = `
     <div class="sess-preview-box">
       <span style="font-size:13px;font-weight:600">
@@ -406,13 +408,34 @@ async function confermaCreaSessione() {
   if (fine < inizio) {
     errEl.textContent = 'La data fine deve essere uguale o successiva all\'inizio.'; errEl.classList.add('visible'); return;
   }
-  if (DateUtils.getGiorniSessione(inizio, fine).length > 7) {
-    errEl.textContent = 'Massimo 7 giorni.'; errEl.classList.add('visible'); return;
+  if (DateUtils.getGiorniSessione(inizio, fine).length > DateUtils.MAX_GIORNI_SESSIONE) {
+    errEl.textContent = `Massimo ${DateUtils.MAX_GIORNI_SESSIONE} giorni.`; errEl.classList.add('visible'); return;
   }
 
   try {
-    const precedente = AppState.settimana; // settimana che stavamo visualizzando prima di crearne una nuova
-    const nuova = await DB.createSettimana(inizio, fine);
+    const precedenteRaw = AppState.settimana; // settimana che stavamo visualizzando prima di crearne una nuova
+    let nuova;
+    try {
+      nuova = await DB.createSettimana(inizio, fine);
+    } catch (e) {
+      if (e.code !== 'SESSIONE_ESISTENTE') throw e;
+      // Nel database c'è ancora una sessione con la stessa data di inizio
+      // (di solito una sessione eliminata prima della correzione del bug
+      // sull'eliminazione, rimasta "nascosta" nel database).
+      const esistente = await DB.getSettimana(inizio);
+      const range = esistente
+        ? DateUtils.rangeSettimana(esistente.settimana, esistente.data_fine)
+        : DateUtils.formatData(inizio);
+      const ok = confirm(
+        `Esiste già una sessione che inizia il ${DateUtils.formatData(inizio)} (${range}).\n\n` +
+        'Vuoi sostituirla con questa nuova sessione?\n' +
+        'Turni, disponibilità e scambi di quella sessione verranno cancellati.'
+      );
+      if (!ok) return;
+      nuova = await DB.ricreaSettimana(inizio, fine);
+    }
+    // Se stavamo guardando proprio la sessione sostituita, non va tenuta come "altra"
+    const precedente = precedenteRaw && precedenteRaw.settimana !== nuova.settimana ? precedenteRaw : null;
     AppState.settimana = nuova;
 
     // Se la settimana precedente non è ancora scaduta (resta visibile fino al
@@ -557,7 +580,7 @@ function _showSetRequiredDialog(giorno, turno, dataStr, emoji) {
     <div class="modal-sheet">
       <div class="modal-handle"></div>
       <div class="modal-header">
-        <h3>${emoji} ${DateUtils.GIORNI[giorno]} ${dataStr} – ${turno === 'mattina' ? 'Mattina' : 'Sera'}</h3>
+        <h3>${emoji} ${DateUtils.nomeGiorno(giorno)} ${dataStr} – ${turno === 'mattina' ? 'Mattina' : 'Sera'}</h3>
         <p>Prima di iniziare, quanti camerieri servono per questo turno?</p>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;align-items:center;gap:16px;padding:28px 20px">
@@ -606,7 +629,7 @@ async function _openTurnoModalFull(giorno, turno, requiredCount) {
   const settimana = AppState.settimana;
 
   // Il conteggio di equità si applica solo ai giorni di punta: ven (5), sab (6), dom (7)
-  const isWeekendEquita = [5, 6, 7].includes(giorno);
+  const isWeekendEquita = [5, 6, 7].includes(DateUtils.giornoSettimana(giorno));
 
   const [disponibilita, turniAssegnati, profiles, ultime5] = await Promise.all([
     DB.getDisponibilita(settimana.settimana),
@@ -695,7 +718,7 @@ async function _openTurnoModalFull(giorno, turno, requiredCount) {
       <div class="modal-header">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
           <div style="flex:1;min-width:0">
-            <h3>${emoji} ${DateUtils.GIORNI[giorno]} ${dataStr} – ${turno === 'mattina' ? 'Mattina' : 'Sera'}</h3>
+            <h3>${emoji} ${DateUtils.nomeGiorno(giorno)} ${dataStr} – ${turno === 'mattina' ? 'Mattina' : 'Sera'}</h3>
             <p style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span>${dispIds.size} disponibili</span>
               <span id="turnoCounter" class="turno-counter ${counterCls}">${counterTxt}</span>
@@ -943,7 +966,7 @@ async function renderManagerMiaDisponibilita(tabBar) {
 
   const righe = giorniAttivi.map(g => `
     <div class="disp-row">
-      <span class="disp-row-day">${DateUtils.GIORNI[g]}</span>
+      <span class="disp-row-day">${DateUtils.nomeGiorno(g)} <small style="color:var(--text-muted);font-weight:400">${DateUtils.dataBreve(settimana.settimana, g)}</small></span>
       <div class="disp-cell">
         <input type="checkbox" class="checkbox-turno" data-giorno="${g}" data-turno="mattina"
           ${dispMap[`${g}-mattina`] ? 'checked' : ''} ${readonly ? 'disabled' : ''}>
@@ -1156,7 +1179,7 @@ function apriModificaNumero() {
       <div class="modal-handle"></div>
       <div class="modal-header">
         <h3>✏️ Modifica numero camerieri</h3>
-        <p>${emoji} ${DateUtils.GIORNI[currentGiorno]} – ${currentTurno === 'mattina' ? 'Mattina' : 'Sera'}</p>
+        <p>${emoji} ${DateUtils.nomeGiorno(currentGiorno)} ${AppState.settimana ? DateUtils.dataBreve(AppState.settimana.settimana, currentGiorno) : ''} – ${currentTurno === 'mattina' ? 'Mattina' : 'Sera'}</p>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;align-items:center;gap:16px;padding:28px 20px">
         <input type="number" id="req-count-modifica" value="${requiredCount || ''}" min="0" max="99"
@@ -1278,7 +1301,7 @@ function openDisponibilitaCompletaModal(userId, nomeCompleto, ctx) {
   const userAssigned = {};
   turniSettimana.filter(t => t.user_id === userId).forEach(t => {
     if (t.giorno === currentGiorno && t.turno === currentTurno) return;
-    userAssigned[`${t.giorno}-${t.turno}`] = `${DateUtils.GIORNI[t.giorno]} ${t.turno === 'mattina' ? 'mattina' : 'sera'}`;
+    userAssigned[`${t.giorno}-${t.turno}`] = `${DateUtils.nomeGiorno(t.giorno)} ${AppState.settimana ? DateUtils.dataBreve(AppState.settimana.settimana, t.giorno) : ''} ${t.turno === 'mattina' ? 'mattina' : 'sera'}`;
   });
 
   const renderSlot = (g, turno) => {
@@ -1302,7 +1325,7 @@ function openDisponibilitaCompletaModal(userId, nomeCompleto, ctx) {
 
   const rows = giorniAttivi.map(g => `
     <div class="disp-week-row">
-      <span class="disp-week-day">${DateUtils.GIORNI[g]}</span>
+      <span class="disp-week-day">${DateUtils.nomeGiorno(g)} ${AppState.settimana ? DateUtils.dataBreve(AppState.settimana.settimana, g) : ''}</span>
       <div class="disp-slots">
         ${renderSlot(g, 'mattina')}
         ${renderSlot(g, 'sera')}
@@ -1447,7 +1470,7 @@ async function openAnteprima() {
 
     return `
       <div class="anteprima-day-group">
-        <div class="anteprima-day-header">${DateUtils.GIORNI[g]} <span class="anteprima-slot-data">${dataStr}</span></div>
+        <div class="anteprima-day-header">${DateUtils.nomeGiorno(g)} <span class="anteprima-slot-data">${dataStr}</span></div>
         ${renderSlot('mattina')}
         ${renderSlot('sera')}
       </div>
@@ -1505,7 +1528,7 @@ function apriDettaglioTurniPersona(userId, nomeCompleto) {
     return `
       <div class="recap-item">
         <div class="recap-icon icon-ok">✓</div>
-        <span class="recap-name">${DateUtils.GIORNI[g]} ${data} — ${parti.join(', ')}</span>
+        <span class="recap-name">${DateUtils.nomeGiorno(g)} ${data} — ${parti.join(', ')}</span>
       </div>`;
   }).filter(Boolean).join('');
 
@@ -1550,7 +1573,7 @@ function apriDettaglioDisponibilitaPersona(userId, nomeCompleto) {
     if (sera)    parti.push('🌙 Sera');
     return `
       <div class="disp-week-row">
-        <span class="disp-week-day ${libero ? 'day-libero' : ''}">${DateUtils.GIORNI[g]} ${data}</span>
+        <span class="disp-week-day ${libero ? 'day-libero' : ''}">${DateUtils.nomeGiorno(g)} ${data}</span>
         <span style="font-size:13px;padding-top:10px;${libero ? 'color:var(--error);font-weight:700' : ''}">
           ${libero ? '❌ Nessuna disponibilità' : parti.join(', ')}
         </span>

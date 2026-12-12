@@ -41,7 +41,7 @@ async function esportaExcel(settimanaKey) {
     giorni.forEach(g => {
       const data = DateUtils.getDataGiorno(settimanaKey, g)
                      .toLocaleDateString('it-IT', { weekday:'short', day:'2-digit', month:'2-digit' });
-      headerRow.push(`${DateUtils.GIORNI[g].toUpperCase()}\n${data}`, '');
+      headerRow.push(`${DateUtils.nomeGiorno(g).toUpperCase()}\n${data}`, '');
       subHeader.push('Mattina', 'Sera');
     });
 
@@ -125,7 +125,7 @@ async function esportaPDF(settimanaKey) {
       const data = DateUtils.getDataGiorno(settimanaKey, g)
                      .toLocaleDateString('it-IT', { day:'2-digit', month:'2-digit' });
       return [
-        `<th colspan="2" style="text-align:center;background:#EDE6D8">${DateUtils.GIORNI[g]}<br><span style="font-weight:400;font-size:11px">${data}</span></th>`
+        `<th colspan="2" style="text-align:center;background:#EDE6D8">${DateUtils.nomeGiorno(g)}<br><span style="font-weight:400;font-size:11px">${data}</span></th>`
       ];
     }).join('');
 

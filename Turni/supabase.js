@@ -139,7 +139,46 @@ const DB = {
       .insert({ settimana: dataInizio, data_fine: dataFine, stato: 'aperta' })
       .select()
       .single();
+    if (error) {
+      // 23505 = esiste già una sessione con la stessa data di inizio
+      if (error.code === '23505') {
+        const e = new Error('Esiste già una sessione che inizia in questa data.');
+        e.code = 'SESSIONE_ESISTENTE';
+        throw e;
+      }
+      dbError(error, 'Errore creazione sessione');
+    }
+    return data;
+  },
+
+  async getSettimana(settimana) {
+    const { data, error } = await sb
+      .from('settimane')
+      .select('*')
+      .eq('settimana', settimana)
+      .maybeSingle();
+    if (error) dbError(error, 'Errore lettura sessione');
+    return data;
+  },
+
+  // Riusa una sessione già esistente con la stessa data di inizio (es. una
+  // sessione "eliminata" la cui riga era rimasta nel database): svuota tutti i
+  // dati collegati e la riporta a nuova con le nuove date.
+  async ricreaSettimana(dataInizio, dataFine) {
+    await this._eliminaDatiSessione(dataInizio);
+    const { data, error } = await sb
+      .from('settimane')
+      .update({
+        data_fine: dataFine,
+        stato: 'aperta',
+        pubblicata_il: null,
+        created_at: new Date().toISOString()
+      })
+      .eq('settimana', dataInizio)
+      .select()
+      .maybeSingle();
     if (error) dbError(error, 'Errore creazione sessione');
+    if (!data) throw new Error('Permessi insufficienti per modificare la sessione (policy RLS della tabella "settimane").');
     return data;
   },
 
@@ -181,6 +220,24 @@ const DB = {
   // Elimina completamente e definitivamente una sessione di lavoro:
   // turni assegnati, disponibilità inviate e richieste di scambio collegate.
   async eliminaSessione(settimana) {
+    await this._eliminaDatiSessione(settimana);
+
+    // .select() restituisce le righe davvero cancellate: se le policy RLS
+    // bloccano la cancellazione, Supabase NON dà errore ma cancella 0 righe.
+    // Senza questo controllo la sessione sembrava eliminata ma restava nel
+    // database, e ricrearla con la stessa data dava "duplicate key settimane_pkey".
+    const { data, error } = await sb.from('settimane').delete().eq('settimana', settimana).select();
+    if (error) dbError(error, 'Errore eliminazione sessione');
+    if (!data || !data.length) {
+      throw new Error(
+        'La sessione non è stata eliminata: permessi insufficienti sulla tabella "settimane". ' +
+        'Esegui su Supabase lo script Turni/SQL_SESSIONI_15_GIORNI.sql.'
+      );
+    }
+  },
+
+  // Cancella turni, disponibilità, scambi e configurazione di una sessione
+  async _eliminaDatiSessione(settimana) {
     const { error: errScambi } = await sb.from('richieste_scambio').delete().eq('settimana', settimana);
     if (errScambi) dbError(errScambi, 'Errore eliminazione richieste scambio');
 
@@ -192,9 +249,6 @@ const DB = {
 
     const { error: errConf } = await sb.from('turni_configurazione').delete().eq('settimana', settimana);
     if (errConf) dbError(errConf, 'Errore eliminazione config turni');
-
-    const { error: errSett } = await sb.from('settimane').delete().eq('settimana', settimana);
-    if (errSett) dbError(errSett, 'Errore eliminazione sessione');
   },
 
   // --- Configurazione Turni (numero camerieri previsti) ---
@@ -420,6 +474,13 @@ const DB = {
 
   // --- Equità Turni ---
 
+  // Tutti i numeri giorno che cadono nello stesso giorno della settimana
+  // (es. venerdì = 5, 12, 19): le sessioni possono durare più settimane.
+  _stessoGiornoSettimana(giorno) {
+    const dow = DateUtils.giornoSettimana(giorno);
+    return [dow, dow + 7, dow + 14];
+  },
+
   // Restituisce i key delle ultime settimane pubblicate (6, per avere un margine
   // quando la settimana corrente va esclusa dal calcolo dell'equità)
   async getUltime5Settimane() {
@@ -440,7 +501,7 @@ const DB = {
       .from('turni')
       .select('user_id')
       .in('settimana', settimaneKeys)
-      .eq('giorno', parseInt(giorno))
+      .in('giorno', this._stessoGiornoSettimana(giorno))
       .eq('turno', turno);
     if (error) dbError(error, 'Errore conteggio equità');
     const counts = {};
@@ -458,7 +519,7 @@ const DB = {
       .from('disponibilita')
       .select('user_id')
       .in('settimana', settimaneKeys)
-      .eq('giorno', parseInt(giorno))
+      .in('giorno', this._stessoGiornoSettimana(giorno))
       .eq('turno', turno)
       .eq('disponibile', true);
     if (error) dbError(error, 'Errore storico disponibilità per turno');
@@ -526,23 +587,58 @@ const DateUtils = {
     return this._toLocalDateStr(d);
   },
 
-  // Calcola la data di un giorno (1=lun,7=dom) partendo dal lunedì della settimana di settimanaKey
+  // Numero massimo di giorni di una sessione di lavoro
+  MAX_GIORNI_SESSIONE: 15,
+
+  // NUMERAZIONE GIORNI
+  // Il "giorno" salvato nel database è contato dal lunedì della settimana in cui
+  // inizia la sessione: 1 = quel lunedì, 7 = la domenica, 8 = il lunedì dopo,
+  // 14 = la domenica dopo, ecc. Per le sessioni di una sola settimana è
+  // identico al vecchio 1=lun ... 7=dom, quindi i dati già salvati restano validi.
+
+  // Calcola la data di un giorno partendo dal lunedì della settimana di settimanaKey
   getDataGiorno(settimanaKey, giorno) {
     const lunedi = this.getLunediDiData(settimanaKey);
     const base = new Date(lunedi + 'T00:00:00');
-    base.setDate(base.getDate() + (giorno - 1));
+    let offset = giorno - 1;
+    // Compatibilità con le vecchie sessioni a cavallo di due settimane
+    // (es. ven→gio salvate come 5,6,7,1,2,3,4): un giorno 1..7 che cade
+    // prima dell'inizio sessione appartiene alla settimana successiva.
+    if (giorno <= 7) {
+      const inizio = new Date(settimanaKey + 'T00:00:00');
+      const d = new Date(base); d.setDate(d.getDate() + offset);
+      if (d < inizio) offset += 7;
+    }
+    base.setDate(base.getDate() + offset);
     return base;
   },
 
-  // Restituisce array di numeri giorno (1-7) compresi tra dataInizio e dataFine
+  // Giorno della settimana (1=lun ... 7=dom) di un numero giorno della sessione
+  giornoSettimana(giorno) {
+    return ((Number(giorno) - 1) % 7) + 1;
+  },
+
+  // Data breve "gg/mm" di un numero giorno della sessione
+  dataBreve(settimanaKey, giorno) {
+    return this.getDataGiorno(settimanaKey, giorno)
+      .toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' });
+  },
+
+  // Nome del giorno (Lunedì ... Domenica) di un numero giorno della sessione
+  nomeGiorno(giorno) {
+    return this.GIORNI[this.giornoSettimana(giorno)];
+  },
+
+  // Restituisce i numeri giorno compresi tra dataInizio e dataFine
+  // (vedi NUMERAZIONE GIORNI sopra)
   getGiorniSessione(dataInizio, dataFine) {
     const giorni = [];
+    const lunedi = new Date(this.getLunediDiData(dataInizio) + 'T00:00:00');
     const start = new Date(dataInizio + 'T00:00:00');
     const end = new Date(dataFine + 'T00:00:00');
     const cur = new Date(start);
     while (cur <= end) {
-      const dow = cur.getDay();
-      giorni.push(dow === 0 ? 7 : dow); // 1=lun, 7=dom
+      giorni.push(Math.round((cur - lunedi) / 86400000) + 1);
       cur.setDate(cur.getDate() + 1);
     }
     return giorni;

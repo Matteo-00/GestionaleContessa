@@ -249,7 +249,7 @@ async function renderStoricoDettaglio(settimanaKey) {
     return `
       <div class="tg-row">
         <div class="tg-day">
-          <span class="tg-day-name">${DateUtils.GIORNI[g]}</span>
+          <span class="tg-day-name">${DateUtils.nomeGiorno(g)}</span>
           <span class="tg-day-date">${data}</span>
         </div>
         <div class="tg-cell-wrap">${renderCella('mattina')}</div>
